@@ -1,0 +1,131 @@
+import 'package:flutter/material.dart';
+
+import '../view_models/studio_shell_view_model.dart';
+import 'a2ui_surfaces_view.dart';
+import 'acp_chat_view.dart';
+import 'agul_sandbox_view.dart';
+import 'mcp_explorer_view.dart';
+
+/// Adaptive Desktop & Mobile shell hosting all 4 layers of AI Kit Studio Flutter:
+/// ACP Chat · MCP v2 Explorer · AGUL Renderer · A2UI Surfaces.
+class StudioShellView extends StatelessWidget {
+  const StudioShellView({super.key, required this.viewModel});
+
+  final StudioShellViewModel viewModel;
+
+  static const List<({String label, IconData icon})> _destinations =
+      <({String label, IconData icon})>[
+    (label: 'ACP Chat', icon: Icons.terminal_rounded),
+    (label: 'MCP v2', icon: Icons.hub_outlined),
+    (label: 'AGUL UI', icon: Icons.dashboard_customize_outlined),
+    (label: 'A2UI', icon: Icons.auto_awesome_mosaic_outlined),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: viewModel,
+      builder: (context, _) {
+        final wide = MediaQuery.sizeOf(context).width >= 760;
+        final body = Padding(
+          padding: const EdgeInsets.all(16),
+          child: _buildTab(viewModel.selectedTab),
+        );
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Row(
+              children: <Widget>[
+                Icon(Icons.auto_awesome_rounded, size: 22),
+                SizedBox(width: 10),
+                Text('AI Kit Studio'),
+              ],
+            ),
+            actions: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    Chip(
+                      avatar: Icon(
+                        Icons.circle,
+                        size: 10,
+                        color: viewModel.acpConnected
+                            ? const Color(0xFF10B981)
+                            : Colors.grey,
+                      ),
+                      label: const Text('ACP'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    Chip(
+                      avatar: Icon(
+                        Icons.circle,
+                        size: 10,
+                        color: viewModel.mcpConnected
+                            ? const Color(0xFF10B981)
+                            : Colors.grey,
+                      ),
+                      label: const Text('MCP v2'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          body: wide
+              ? Row(
+                  children: <Widget>[
+                    NavigationRail(
+                      selectedIndex: viewModel.selectedTab,
+                      onDestinationSelected: viewModel.selectTab,
+                      labelType: NavigationRailLabelType.all,
+                      destinations: _destinations
+                          .map(
+                            (d) => NavigationRailDestination(
+                              icon: Icon(d.icon),
+                              label: Text(d.label),
+                            ),
+                          )
+                          .toList(growable: false),
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: body),
+                  ],
+                )
+              : body,
+          bottomNavigationBar: wide
+              ? null
+              : NavigationBar(
+                  selectedIndex: viewModel.selectedTab,
+                  onDestinationSelected: viewModel.selectTab,
+                  destinations: _destinations
+                      .map(
+                        (d) => NavigationDestination(
+                          icon: Icon(d.icon),
+                          label: d.label,
+                        ),
+                      )
+                      .toList(growable: false),
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTab(int index) {
+    switch (index) {
+      case 0:
+        return AcpChatView(viewModel: viewModel);
+      case 1:
+        return McpExplorerView(viewModel: viewModel);
+      case 2:
+        return AgulSandboxView(viewModel: viewModel);
+      case 3:
+        return A2uiSurfacesView(viewModel: viewModel);
+      default:
+        return AcpChatView(viewModel: viewModel);
+    }
+  }
+}
