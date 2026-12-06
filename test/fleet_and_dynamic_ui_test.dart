@@ -225,6 +225,18 @@ Let me know if you want to proceed.
   });
 
   group('FleetNodeService', () {
+    test('StudioOrganizationSummary parses numeric organization IDs', () {
+      final org = StudioOrganizationSummary.fromJson(const <String, dynamic>{
+        'id': 58,
+        'publicId': 'e9084b83-3b53-421a-adc2-f871fd7e7987',
+        'name': 'BU AI Kit Studio',
+        'slug': 'bu-ai-kit-studio',
+      });
+      expect(org.id, '58');
+      expect(org.name, 'BU AI Kit Studio');
+      expect(org.slug, 'bu-ai-kit-studio');
+    });
+
     test('canonical hashManifest is deterministic regardless of key order', () {
       final svc = FleetNodeService();
       final h1 = svc.hashManifest(<String, dynamic>{'b': 2, 'a': 1});

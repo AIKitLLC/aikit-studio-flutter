@@ -131,7 +131,11 @@ class StudioShellViewModel extends ChangeNotifier {
       _mcpConfig = result.config;
       _lastMcpOutput =
           const JsonEncoder.withIndent('  ').convert(result.serverInfo);
-      await searchMcpTools(query: '');
+      await Future.wait<void>(<Future<void>>[
+        searchMcpTools(query: ''),
+        refreshOrganizations(),
+        refreshWorkItems(),
+      ]);
     } catch (e) {
       _mcpError = e.toString();
     } finally {
@@ -156,7 +160,11 @@ class StudioShellViewModel extends ChangeNotifier {
       _mcpConfig = restored.config;
       _lastMcpOutput =
           const JsonEncoder.withIndent('  ').convert(restored.serverInfo);
-      await searchMcpTools(query: '');
+      await Future.wait<void>(<Future<void>>[
+        searchMcpTools(query: ''),
+        refreshOrganizations(),
+        refreshWorkItems(),
+      ]);
     } catch (_) {
       // Leave offline preview ready without alarming the user on stale cache.
     }
@@ -169,7 +177,11 @@ class StudioShellViewModel extends ChangeNotifier {
     try {
       final info = await _mcp.connect(_mcpConfig);
       _lastMcpOutput = const JsonEncoder.withIndent('  ').convert(info);
-      await searchMcpTools(query: '');
+      await Future.wait<void>(<Future<void>>[
+        searchMcpTools(query: ''),
+        refreshOrganizations(),
+        refreshWorkItems(),
+      ]);
     } catch (e) {
       _mcpError = e.toString();
     } finally {
@@ -613,6 +625,11 @@ class StudioShellViewModel extends ChangeNotifier {
   String _fleetComputerName = 'AI Kit Studio Flutter Desktop';
   String get fleetComputerName => _fleetComputerName;
 
+  List<StudioOrganizationSummary> _organizations =
+      const <StudioOrganizationSummary>[];
+  List<StudioOrganizationSummary> get organizations =>
+      List<StudioOrganizationSummary>.unmodifiable(_organizations);
+
   FleetCredential? _fleetCredential;
   FleetCredential? get fleetCredential => _fleetCredential;
   bool get fleetSupported => _fleet.isSupported;
@@ -687,9 +704,48 @@ class StudioShellViewModel extends ChangeNotifier {
     }
   }
 
+  Future<void> refreshOrganizations() async {
+    if (!_mcp.isConnected) return;
+    try {
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'get_organizations',
+        arguments: const <String, dynamic>{
+          'query': <String, dynamic>{'limit': 20},
+        },
+      );
+      final parsed = res.parsedJson;
+      List<dynamic> rawOrgs = const <dynamic>[];
+      if (parsed is Map) {
+        final data = parsed['data'] ?? parsed['organizations'] ?? parsed;
+        if (data is List) {
+          rawOrgs = data;
+        } else if (data is Map && data['items'] is List) {
+          rawOrgs = data['items'] as List;
+        }
+      }
+      _organizations = rawOrgs
+          .whereType<Map>()
+          .map(
+            (e) =>
+                StudioOrganizationSummary.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .where((o) => o.id.isNotEmpty)
+          .toList(growable: false);
+      if (_fleetOrgId.isEmpty && _organizations.isNotEmpty) {
+        _fleetOrgId = _organizations.first.id;
+      }
+      notifyListeners();
+    } catch (_) {
+      // Keep manual org entry available if discovery fails.
+    }
+  }
+
   /// Enables 2-way Studio → Flutter Desktop Fleet mode. If no saved Fleet
-  /// credential exists yet, mints a one-time enroll code via Studio MCP v2 (or
-  /// uses [manualEnrollCode]), enrolls this desktop, and starts heartbeat + claim.
+  /// credential exists yet, auto-signs into MCP v2 (when needed), auto-loads
+  /// the user's numeric Organization ID via `get_organizations`, mints a
+  /// one-time enroll code (or uses [manualEnrollCode]), enrolls this desktop,
+  /// and starts heartbeat + claim loops.
   Future<void> enableFleetNode({String? manualEnrollCode}) async {
     _fleetBusy = true;
     _fleetError = null;
@@ -700,9 +756,22 @@ class StudioShellViewModel extends ChangeNotifier {
       if (cred == null) {
         var code = manualEnrollCode?.trim() ?? '';
         if (code.isEmpty) {
-          if (!_mcp.isConnected || _fleetOrgId.isEmpty) {
+          if (!_mcp.isConnected) {
+            if (_mcp.supportsBrowserLogin) {
+              await signInMcpWithBrowser();
+            }
+            if (!_mcp.isConnected) {
+              throw StateError(
+                'Sign in to MCP v2 first (or paste a one-time Fleet enrollment code).',
+              );
+            }
+          }
+          if (_fleetOrgId.isEmpty) {
+            await refreshOrganizations();
+          }
+          if (_fleetOrgId.isEmpty) {
             throw StateError(
-              'Sign in to MCP v2 and provide an Organization ID (or paste a one-time Fleet enrollment code).',
+              'No Studio Organization found for this account. Enter a numeric Organization ID (e.g. 58) or paste an enrollment code.',
             );
           }
           final enrollRes = await _mcp.executeOperation(
@@ -823,9 +892,18 @@ Instructions:
   Future<void> dispatchWorkItemToFleet(String workItemId) async {
     final item = _workItems.where((w) => w.id == workItemId).firstOrNull;
     if (item == null) return;
-    if (!_mcp.isConnected || _fleetOrgId.isEmpty) {
+    if (!_mcp.isConnected) {
       _fleetError =
-          'Connect to Studio MCP v2 and enter your Organization ID to dispatch via Studio Fleet.';
+          'Connect to Studio MCP v2 first to dispatch tasks via Studio Fleet.';
+      notifyListeners();
+      return;
+    }
+    if (_fleetOrgId.isEmpty) {
+      await refreshOrganizations();
+    }
+    if (_fleetOrgId.isEmpty) {
+      _fleetError =
+          'Select or enter a numeric Studio Organization ID (e.g. 58) to dispatch via Studio Fleet.';
       notifyListeners();
       return;
     }
@@ -840,11 +918,18 @@ Instructions:
         arguments: <String, dynamic>{
           'organizationId': _fleetOrgId,
           'body': <String, dynamic>{
-            'capability': 'computer.use',
+            'requirement': const <String, dynamic>{
+              'botCapabilities': <String>['computer.use'],
+              'computerCapabilities': <String>[],
+              'labels': <String, String>{},
+            },
             'botKey': FleetNodeService.botKey,
-            'arguments': <String, dynamic>{
-              'prompt':
-                  'Work Item ${item.id}: ${item.title}\n${item.summary}\n${item.githubUrl ?? ''}',
+            'call': <String, dynamic>{
+              'name': 'computer.use',
+              'arguments': <String, dynamic>{
+                'prompt':
+                    'Work Item ${item.id}: ${item.title}\n${item.summary}\n${item.githubUrl ?? ''}',
+              },
             },
           },
         },

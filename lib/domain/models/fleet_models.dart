@@ -101,6 +101,32 @@ class FleetTask {
   }
 }
 
+/// Lightweight summary of a Studio Organization loaded via MCP v2 (`get_organizations`).
+@immutable
+class StudioOrganizationSummary {
+  const StudioOrganizationSummary({
+    required this.id,
+    required this.name,
+    this.slug = '',
+    this.publicId = '',
+  });
+
+  /// Numeric organization ID string required by `/api/fleet/organizations/{organizationId}/*`.
+  final String id;
+  final String name;
+  final String slug;
+  final String publicId;
+
+  factory StudioOrganizationSummary.fromJson(Map<String, dynamic> json) {
+    return StudioOrganizationSummary(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? 'Organization').toString(),
+      slug: (json['slug'] ?? '').toString(),
+      publicId: (json['publicId'] ?? '').toString(),
+    );
+  }
+}
+
 /// Lightweight summary of a Studio Work Item loaded via MCP v2 (`get_work_items`).
 @immutable
 class StudioWorkItemSummary {

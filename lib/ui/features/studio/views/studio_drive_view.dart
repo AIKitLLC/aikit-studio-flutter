@@ -93,18 +93,56 @@ class _StudioDriveViewState extends State<StudioDriveView> {
                   runSpacing: 10,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
-                    SizedBox(
-                      width: 240,
-                      child: TextField(
-                        controller: _orgController,
-                        decoration: const InputDecoration(
-                          labelText: 'Studio Organization ID (UUID)',
-                          hintText: 'e9084b83-3b53-...',
+                    if (vm.organizations.isNotEmpty)
+                      SizedBox(
+                        width: 260,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: vm.organizations
+                                  .any((o) => o.id == vm.fleetOrgId)
+                              ? vm.fleetOrgId
+                              : vm.organizations.first.id,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Studio Organization',
+                          ),
+                          items: vm.organizations
+                              .map(
+                                (o) => DropdownMenuItem<String>(
+                                  value: o.id,
+                                  child: Text(
+                                    '${o.name} (#${o.id})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(growable: false),
+                          onChanged: (v) {
+                            if (v != null) {
+                              _orgController.text = v;
+                              vm.updateFleetSettings(organizationId: v);
+                            }
+                          },
                         ),
-                        onChanged: (v) =>
-                            vm.updateFleetSettings(organizationId: v),
+                      )
+                    else
+                      SizedBox(
+                        width: 240,
+                        child: TextField(
+                          controller: _orgController,
+                          decoration: const InputDecoration(
+                            labelText: 'Organization ID (auto via MCP)',
+                            hintText: 'Numeric ID, e.g. 58',
+                          ),
+                          onChanged: (v) =>
+                              vm.updateFleetSettings(organizationId: v),
+                        ),
                       ),
-                    ),
+                    if (!vm.mcpConnected && vm.mcpSupportsBrowserLogin)
+                      OutlinedButton.icon(
+                        onPressed: vm.mcpBusy ? null : vm.signInMcpWithBrowser,
+                        icon: const Icon(Icons.login_rounded, size: 18),
+                        label: const Text('Sign in MCP v2'),
+                      ),
                     SizedBox(
                       width: 220,
                       child: TextField(
