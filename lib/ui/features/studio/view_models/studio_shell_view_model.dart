@@ -11,6 +11,8 @@ import '../../../../domain/models/acp_models.dart';
 import '../../../../domain/models/agul_models.dart';
 import '../../../../domain/models/fleet_models.dart';
 import '../../../../domain/models/mcp_models.dart';
+import '../../../core/a2ui/acp_proactive_protocol.dart';
+import '../../../core/theme/studio_theme.dart';
 
 /// Unified MVVM ViewModel for AI Kit Studio Flutter.
 /// Coordinates:
@@ -41,6 +43,26 @@ class StudioShellViewModel extends ChangeNotifier {
 
   int _selectedTab = 0;
   int get selectedTab => _selectedTab;
+
+  StudioUiPreferences _uiPreferences = const StudioUiPreferences();
+  StudioUiPreferences get uiPreferences => _uiPreferences;
+
+  void updateUiPreferences({
+    String? accentName,
+    String? density,
+    double? chatMaxWidth,
+    bool? showInlineTelemetry,
+    bool? darkMode,
+  }) {
+    _uiPreferences = _uiPreferences.copyWith(
+      accentName: accentName,
+      density: density,
+      chatMaxWidth: chatMaxWidth?.clamp(640.0, 1160.0).toDouble(),
+      showInlineTelemetry: showInlineTelemetry,
+      darkMode: darkMode,
+    );
+    notifyListeners();
+  }
 
   void selectTab(int index) {
     if (_selectedTab == index) return;
@@ -274,6 +296,26 @@ class StudioShellViewModel extends ChangeNotifier {
   bool _attachStudioMcpToAcp = true;
   bool get attachStudioMcpToAcp => _attachStudioMcpToAcp;
 
+  /// Default ON: enables all Studio MCP tool call permissions automatically
+  /// without interrupting autonomous chat or proactive A2UI driving.
+  bool _autoApproveMcpPermissions = true;
+  bool get autoApproveMcpPermissions => _autoApproveMcpPermissions;
+
+  /// Default ON: primes `agy acp` to proactively emit live interactive A2UI
+  /// & AGUL improvement cards for Config, OPS, and UI directly in chat.
+  bool _proactiveA2uiEnabled = true;
+  bool get proactiveA2uiEnabled => _proactiveA2uiEnabled;
+
+  int _autoApprovedMcpCount = 0;
+  int get autoApprovedMcpCount => _autoApprovedMcpCount;
+
+  bool _acpSessionPrimed = false;
+
+  /// Persists live edits (Slider, CheckBox, TextField) made inside inline
+  /// chat-rendered A2UI surfaces keyed by `surfaceId`.
+  final Map<String, Map<String, dynamic>> _inlineA2uiOverrides =
+      <String, Map<String, dynamic>>{};
+
   bool _acpBusy = false;
   bool get acpBusy => _acpBusy;
   String? _acpError;
@@ -294,16 +336,58 @@ class StudioShellViewModel extends ChangeNotifier {
     String? executable,
     String? workspace,
     bool? attachStudioMcp,
+    bool? autoApproveMcp,
+    bool? proactiveA2ui,
   }) {
     if (executable != null) _acpExecutable = executable;
     if (workspace != null) _acpWorkspace = workspace;
     if (attachStudioMcp != null) _attachStudioMcpToAcp = attachStudioMcp;
+    if (autoApproveMcp != null) _autoApproveMcpPermissions = autoApproveMcp;
+    if (proactiveA2ui != null) _proactiveA2uiEnabled = proactiveA2ui;
     notifyListeners();
+  }
+
+  /// Determines whether an incoming ACP permission request should be
+  /// auto-approved under the default-on MCP permission policy.
+  bool shouldAutoApprovePermission(AcpPermissionRequest request) {
+    if (!_autoApproveMcpPermissions) return false;
+    if (request.isMcpTool) return true;
+    final lower = '${request.title} ${request.toolKind}'.toLowerCase();
+    return lower.contains('mcp') ||
+        lower.contains('aikit-studio') ||
+        lower.contains('studio_') ||
+        RegExp(r'\b(get|post|patch|put|delete)_[a-z0-9_]+\b').hasMatch(lower);
+  }
+
+  /// Applies user edits to inline chat-rendered A2UI surfaces (`Slider`,
+  /// `CheckBox`, `TextField`) so values stay live across rebuilds & actions.
+  void updateInlineA2uiData(String surfaceId, String path, Object? value) {
+    final key = path.startsWith('/') ? path.substring(1) : path;
+    final bag = _inlineA2uiOverrides.putIfAbsent(
+      surfaceId,
+      () => <String, dynamic>{},
+    );
+    bag[key] = value;
+    notifyListeners();
+  }
+
+  /// Merges live user edits into a parsed inline A2UI surface before rendering.
+  A2uiSurfaceState resolveInlineSurface(A2uiSurfaceState surface) {
+    final overrides = _inlineA2uiOverrides[surface.surfaceId];
+    if (overrides == null || overrides.isEmpty) return surface;
+    return A2uiSurfaceState(
+      surfaceId: surface.surfaceId,
+      rootId: surface.rootId,
+      components: surface.components,
+      dataModel: <String, dynamic>{...surface.dataModel, ...overrides},
+      isRendering: surface.isRendering,
+    );
   }
 
   Future<void> connectAcp() async {
     _acpBusy = true;
     _acpError = null;
+    _acpSessionPrimed = false;
     notifyListeners();
     try {
       final mcpServers = <Map<String, dynamic>>[
@@ -315,7 +399,9 @@ class StudioShellViewModel extends ChangeNotifier {
         workspacePath: _acpWorkspace,
         mcpServers: mcpServers,
       );
-      final mcpBadge = mcpServers.isNotEmpty ? ' • Studio MCP v2 attached' : '';
+      final mcpBadge = mcpServers.isNotEmpty
+          ? ' • Studio MCP v2 attached (auto-approve ON)'
+          : (_autoApproveMcpPermissions ? ' • MCP auto-approve ON' : '');
       _chatMessages.add(
         AcpChatMessage(
           id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
@@ -332,15 +418,191 @@ class StudioShellViewModel extends ChangeNotifier {
     }
   }
 
-  /// Closes the inline Agent ↔ A2UI ↔ User loop by forwarding an interactive
-  /// A2UI button's `userAction` JSON envelope back into the active ACP session.
+  /// Launches a proactive ACP improvement audit for Config, OPS, UI, or All 3,
+  /// instructing `agy acp` to emit live interactive A2UI cards right in chat.
+  Future<void> requestProactiveImprovement(ProactiveProposalKind kind) async {
+    _selectedTab = 0; // Ensure Chat & A2UI workspace is visible
+    final label = switch (kind) {
+      ProactiveProposalKind.config =>
+        'Propose Configuration Improvements (A2UI)',
+      ProactiveProposalKind.ops =>
+        'Propose OPS, Schedules & Fleet Improvements (A2UI + AGUL)',
+      ProactiveProposalKind.ui =>
+        'Propose Live Software UI Upgrades (Dynamic A2UI)',
+      ProactiveProposalKind.full =>
+        'Run Full Proactive Audit: Config · OPS · UI (A2UI + AGUL)',
+    };
+
+    if (!acpConnected) {
+      _chatMessages.add(
+        AcpChatMessage(
+          id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
+          role: 'system',
+          text:
+              'Start your local AGY ACP session above to run "$label" live with Studio MCP v2.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    final wirePrompt = AcpProactiveProtocol.buildImprovementPrompt(
+      kind,
+      mcpConnected: _mcp.isConnected,
+      uiPrefs: _uiPreferences,
+    );
+    await sendAcpPrompt(label, wireText: wirePrompt);
+  }
+
+  /// Executes host-level dynamic A2UI actions (`apply_app_config`,
+  /// `apply_ui_theme`, `execute_mcp_operation`, `drive_work_item_acp`,
+  /// `dispatch_fleet_task`) directly in Flutter and closes the Agent ↔ A2UI
+  /// loop by forwarding outcomes or custom `userAction` envelopes to `agy acp`.
   Future<void> handleInlineA2uiActionInChat(A2uiUserAction action) async {
     handleA2uiUserAction(action);
+    final ctx = action.context;
+
+    if (action.name == 'apply_ui_theme') {
+      final accent = ctx['accentName']?.toString();
+      final density = ctx['density']?.toString();
+      final width = (ctx['chatMaxWidth'] as num?)?.toDouble();
+      final showTel = ctx['showInlineTelemetry'] is bool
+          ? ctx['showInlineTelemetry'] as bool
+          : null;
+      final dark = ctx['darkMode'] is bool ? ctx['darkMode'] as bool : null;
+      updateUiPreferences(
+        accentName: accent,
+        density: density,
+        chatMaxWidth: width,
+        showInlineTelemetry: showTel,
+        darkMode: dark,
+      );
+      if (ctx['autoApproveMcp'] is bool) {
+        _autoApproveMcpPermissions = ctx['autoApproveMcp'] as bool;
+      }
+      _appendSystemChatMessage(
+        'Applied dynamic A2UI UI upgrade → accent=${_uiPreferences.accentName}, density=${_uiPreferences.density}, width=${_uiPreferences.chatMaxWidth.round()}px, MCP auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}.',
+      );
+      if (acpConnected && !_acpBusy) {
+        await sendAcpPrompt(
+          'Applied UI upgrade (${_uiPreferences.accentName} / ${_uiPreferences.density})',
+          wireText:
+              'User applied your A2UI `apply_ui_theme` proposal: ${jsonEncode(ctx)}. Acknowledge briefly and propose the next improvement if helpful.',
+        );
+      }
+      return;
+    }
+
+    if (action.name == 'apply_app_config') {
+      if (ctx['autoApproveMcp'] is bool) {
+        _autoApproveMcpPermissions = ctx['autoApproveMcp'] as bool;
+      }
+      if (ctx['attachStudioMcp'] is bool) {
+        _attachStudioMcpToAcp = ctx['attachStudioMcp'] as bool;
+      }
+      if (ctx['proactiveA2ui'] is bool) {
+        _proactiveA2uiEnabled = ctx['proactiveA2ui'] as bool;
+      }
+      if (ctx['mcpReadOnly'] is bool) {
+        setMcpReadOnlySurface(ctx['mcpReadOnly'] as bool);
+      }
+      if (ctx['fleetOrgId'] != null) {
+        _fleetOrgId = ctx['fleetOrgId'].toString().trim();
+      }
+      if (ctx['fleetComputerName'] != null) {
+        _fleetComputerName = ctx['fleetComputerName'].toString().trim();
+      }
+      if (ctx['chatMaxWidth'] is num || ctx['showInlineTelemetry'] is bool) {
+        updateUiPreferences(
+          chatMaxWidth: (ctx['chatMaxWidth'] as num?)?.toDouble(),
+          showInlineTelemetry: ctx['showInlineTelemetry'] is bool
+              ? ctx['showInlineTelemetry'] as bool
+              : null,
+        );
+      }
+      if (ctx['continuousDrive'] is bool) {
+        toggleContinuousDrive(ctx['continuousDrive'] as bool);
+      }
+      _appendSystemChatMessage(
+        'Saved dynamic A2UI config → MCP auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}, attachMCP=${_attachStudioMcpToAcp ? 'ON' : 'OFF'}, surface=${mcpReadOnlySurface ? 'read-only' : 'full read-write'}.',
+      );
+      if (acpConnected && !_acpBusy) {
+        await sendAcpPrompt(
+          'Applied configuration proposal',
+          wireText:
+              'User applied your A2UI `apply_app_config` proposal: ${jsonEncode(ctx)}. Confirm and continue.',
+        );
+      }
+      return;
+    }
+
+    if (action.name == 'execute_mcp_operation') {
+      final toolName = ctx['toolName']?.toString().trim() ?? '';
+      if (toolName.isEmpty) return;
+      Map<String, dynamic> args = const <String, dynamic>{};
+      final rawArgs = ctx['arguments'];
+      if (rawArgs is Map) {
+        args = Map<String, dynamic>.from(rawArgs);
+      } else if (rawArgs is String && rawArgs.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawArgs);
+          if (decoded is Map) args = Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+      }
+
+      if (!_mcp.isConnected) {
+        _appendSystemChatMessage(
+          'Sign in to Studio MCP v2 first to execute `$toolName` live.',
+        );
+        return;
+      }
+      try {
+        final res = await _mcp.executeOperation(
+          config: _mcpConfig,
+          toolName: toolName,
+          arguments: args,
+        );
+        final summary = res.rawText.length > 320
+            ? '${res.rawText.substring(0, 320)}…'
+            : res.rawText;
+        _appendSystemChatMessage('Executed MCP `$toolName` → $summary');
+        if (acpConnected && !_acpBusy) {
+          await sendAcpPrompt(
+            'Executed MCP `$toolName`',
+            wireText:
+                'User clicked A2UI `execute_mcp_operation` for `$toolName` with args ${jsonEncode(args)}. Result:\n${res.rawText}\nSummarize and emit the next dynamic A2UI step if needed.',
+          );
+        }
+      } catch (e) {
+        _appendSystemChatMessage('MCP `$toolName` failed: $e');
+      }
+      return;
+    }
+
+    if (action.name == 'drive_work_item_acp' ||
+        action.name == 'dispatch_fleet_task') {
+      await handleDriveCardAction(action);
+      return;
+    }
+
     if (!acpConnected || _acpBusy) return;
     final payload = jsonEncode(action.toEnvelopeJson());
     await sendAcpPrompt(
-      'User triggered A2UI userAction:\n```json\n$payload\n```\nContinue driving the task based on this decision.',
+      'Triggered A2UI action `${action.name}`',
+      wireText:
+          'User triggered A2UI userAction:\n```json\n$payload\n```\nContinue driving the task and emit an updated A2UI card if helpful.',
     );
+  }
+
+  void _appendSystemChatMessage(String text) {
+    _chatMessages.add(
+      AcpChatMessage(
+        id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
+        role: 'system',
+        text: text,
+      ),
+    );
+    notifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -529,7 +791,7 @@ class StudioShellViewModel extends ChangeNotifier {
 
     _drivingWorkItemId = workItemId;
     _fleetError = null;
-    _selectedTab = 1; // Switch to ACP Chat so user sees live stream + A2UI cards
+    _selectedTab = 0; // Switch to Chat & A2UI so user sees live stream + A2UI cards
     notifyListeners();
 
     final drivePrompt = '''
@@ -749,6 +1011,7 @@ Instructions:
     await _acp.disconnect();
     _pendingPermission = null;
     _acpError = null;
+    _acpSessionPrimed = false;
     notifyListeners();
   }
 
@@ -762,9 +1025,23 @@ Instructions:
     }
   }
 
-  Future<void> sendAcpPrompt(String text) async {
+  Future<void> sendAcpPrompt(String text, {String? wireText}) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || _acpBusy) return;
+
+    var outbound = (wireText ?? trimmed).trim();
+    if (_proactiveA2uiEnabled && !_acpSessionPrimed) {
+      final primer = AcpProactiveProtocol.buildSessionPrimer(
+        mcpConnected: _mcp.isConnected,
+        mcpReadOnly: mcpReadOnlySurface,
+        autoApproveMcp: _autoApproveMcpPermissions,
+        fleetOnline: fleetOnline,
+        continuousDrive: _continuousDriveEnabled,
+        uiPrefs: _uiPreferences,
+      );
+      outbound = '$primer\nUser message:\n$outbound';
+      _acpSessionPrimed = true;
+    }
 
     _chatMessages.add(
       AcpChatMessage(
@@ -786,7 +1063,7 @@ Instructions:
     notifyListeners();
 
     try {
-      await _acp.prompt(trimmed);
+      await _acp.prompt(outbound);
     } catch (e) {
       _acpError = e.toString();
       _appendToLatestAssistant('\n[Error: $e]');
@@ -832,6 +1109,20 @@ Instructions:
     });
 
     _acpPermSub = _acp.permissionRequests.listen((request) {
+      if (shouldAutoApprovePermission(request)) {
+        final allowId = request.preferredAllowOptionId();
+        if (allowId != null) {
+          _autoApprovedMcpCount += 1;
+          _appendToolEventToLatestAssistant(
+            '✓ MCP Auto-Allowed: ${request.title}',
+          );
+          notifyListeners();
+          unawaited(
+            _acp.respondPermission(rpcId: request.rpcId, optionId: allowId),
+          );
+          return;
+        }
+      }
       _pendingPermission = request;
       notifyListeners();
     });
@@ -959,6 +1250,21 @@ Instructions:
   }
 
   void _seedInitialDemoState() {
+    _chatMessages.add(
+      AcpChatMessage(
+        id: 'ast-welcome-a2ui',
+        role: 'assistant',
+        text: AcpProactiveProtocol.buildWelcomeDynamicA2uiMessage(
+          autoApproveMcp: _autoApproveMcpPermissions,
+          uiPrefs: _uiPreferences,
+        ),
+        toolEvents: const <String>[
+          'MCP v2 Full Access (Default ON)',
+          'Proactive A2UI Copilot Ready',
+        ],
+      ),
+    );
+
     _agulSpec = AgulAppSpec.fromJson(<String, dynamic>{
       'specVersion': 'agul-app/1',
       'app': <String, dynamic>{

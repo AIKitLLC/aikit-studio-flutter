@@ -218,7 +218,8 @@ class AcpSessionUpdate {
   }
 }
 
-/// Server-to-client permission prompt (`session/request_permission`), rendered as an A2UI card.
+/// Server-to-client permission prompt (`session/request_permission`), rendered as an A2UI card
+/// or auto-approved when `autoApproveMcpPermissions` is enabled.
 @immutable
 class AcpPermissionRequest {
   const AcpPermissionRequest({
@@ -226,12 +227,35 @@ class AcpPermissionRequest {
     required this.sessionId,
     required this.title,
     required this.options,
+    this.toolKind = '',
+    this.isMcpTool = false,
   });
 
   final Object rpcId;
   final String sessionId;
   final String title;
   final List<AcpPermissionOption> options;
+  final String toolKind;
+  final bool isMcpTool;
+
+  /// Picks the best allow option for automatic MCP approval (`allow_always`
+  /// preferred over `allow_once`).
+  String? preferredAllowOptionId() {
+    for (final opt in options) {
+      if (opt.kind == 'allow_always') return opt.optionId;
+    }
+    for (final opt in options) {
+      if (opt.kind == 'allow_once') return opt.optionId;
+    }
+    for (final opt in options) {
+      final lowerKind = opt.kind.toLowerCase();
+      final lowerId = opt.optionId.toLowerCase();
+      if (lowerKind.contains('allow') || lowerId.contains('allow')) {
+        return opt.optionId;
+      }
+    }
+    return null;
+  }
 }
 
 @immutable

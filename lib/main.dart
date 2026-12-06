@@ -59,13 +59,19 @@ class _AiKitStudioAppState extends State<AiKitStudioApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'AI Kit Studio',
-      debugShowCheckedModeBanner: false,
-      theme: StudioTheme.light(),
-      darkTheme: StudioTheme.dark(),
-      themeMode: ThemeMode.dark,
-      home: StudioShellView(viewModel: _vm),
+    return ListenableBuilder(
+      listenable: _vm,
+      builder: (context, _) {
+        final prefs = _vm.uiPreferences;
+        return MaterialApp(
+          title: 'AI Kit Studio',
+          debugShowCheckedModeBanner: false,
+          theme: StudioTheme.light(prefs: prefs),
+          darkTheme: StudioTheme.dark(prefs: prefs),
+          themeMode: prefs.darkMode ? ThemeMode.dark : ThemeMode.light,
+          home: StudioShellView(viewModel: _vm),
+        );
+      },
     );
   }
 }

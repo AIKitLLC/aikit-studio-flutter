@@ -8,7 +8,7 @@ import 'mcp_explorer_view.dart';
 import 'studio_drive_view.dart';
 
 /// Adaptive Desktop & Mobile shell hosting all 5 layers of AI Kit Studio Flutter:
-/// Drive & Fleet (2-way) · ACP Chat · MCP v2 Explorer · AGUL UI · A2UI Surfaces.
+/// Chat & A2UI (chat-first dynamic UI) · Drive & Fleet · MCP v2 · AGUL UI · A2UI.
 class StudioShellView extends StatelessWidget {
   const StudioShellView({super.key, required this.viewModel});
 
@@ -16,8 +16,8 @@ class StudioShellView extends StatelessWidget {
 
   static const List<({String label, IconData icon})> _destinations =
       <({String label, IconData icon})>[
+    (label: 'Chat & A2UI', icon: Icons.auto_awesome_rounded),
     (label: 'Drive', icon: Icons.rocket_launch_outlined),
-    (label: 'ACP Chat', icon: Icons.terminal_rounded),
     (label: 'MCP v2', icon: Icons.hub_outlined),
     (label: 'AGUL UI', icon: Icons.dashboard_customize_outlined),
     (label: 'A2UI', icon: Icons.auto_awesome_mosaic_outlined),
@@ -53,11 +53,11 @@ class StudioShellView extends StatelessWidget {
                       avatar: Icon(
                         Icons.circle,
                         size: 10,
-                        color: viewModel.fleetOnline
+                        color: viewModel.acpConnected
                             ? const Color(0xFF10B981)
                             : Colors.grey,
                       ),
-                      label: const Text('Fleet'),
+                      label: const Text('ACP'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => viewModel.selectTab(0),
                     ),
@@ -65,11 +65,11 @@ class StudioShellView extends StatelessWidget {
                       avatar: Icon(
                         Icons.circle,
                         size: 10,
-                        color: viewModel.acpConnected
+                        color: viewModel.fleetOnline
                             ? const Color(0xFF10B981)
                             : Colors.grey,
                       ),
-                      label: const Text('ACP'),
+                      label: const Text('Fleet'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => viewModel.selectTab(1),
                     ),
@@ -79,10 +79,16 @@ class StudioShellView extends StatelessWidget {
                         size: 10,
                         color: viewModel.mcpConnected
                             ? const Color(0xFF10B981)
-                            : Colors.grey,
+                            : (viewModel.autoApproveMcpPermissions
+                                ? const Color(0xFFF59E0B)
+                                : Colors.grey),
                       ),
                       label: Text(
-                        viewModel.mcpConnected ? 'MCP v2' : 'Sign in MCP',
+                        viewModel.mcpConnected
+                            ? (viewModel.autoApproveMcpPermissions
+                                ? 'MCP Auto'
+                                : 'MCP v2')
+                            : 'Sign in MCP',
                       ),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => viewModel.selectTab(2),
@@ -135,9 +141,9 @@ class StudioShellView extends StatelessWidget {
   Widget _buildTab(int index) {
     switch (index) {
       case 0:
-        return StudioDriveView(viewModel: viewModel);
-      case 1:
         return AcpChatView(viewModel: viewModel);
+      case 1:
+        return StudioDriveView(viewModel: viewModel);
       case 2:
         return McpExplorerView(viewModel: viewModel);
       case 3:
@@ -145,7 +151,7 @@ class StudioShellView extends StatelessWidget {
       case 4:
         return A2uiSurfacesView(viewModel: viewModel);
       default:
-        return StudioDriveView(viewModel: viewModel);
+        return AcpChatView(viewModel: viewModel);
     }
   }
 }

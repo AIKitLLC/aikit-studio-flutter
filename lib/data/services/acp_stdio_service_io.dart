@@ -293,12 +293,25 @@ class AcpStdioService {
               .toList(growable: false)
           : const <AcpPermissionOption>[];
 
+      final title = (toolCall['title'] ?? 'Tool permission request').toString();
+      final toolKind = (toolCall['kind'] ?? '').toString();
+      final fingerprint =
+          '${title.toLowerCase()} ${toolKind.toLowerCase()} ${jsonEncode(toolCall).toLowerCase()}';
+      final isMcpTool = toolKind.toLowerCase() == 'mcp' ||
+          fingerprint.contains('mcp') ||
+          fingerprint.contains('aikit-studio') ||
+          fingerprint.contains('studio_search') ||
+          fingerprint.contains('studio_execute') ||
+          fingerprint.contains('studio_get_started');
+
       _permissionsController.add(
         AcpPermissionRequest(
           rpcId: msg['id']!,
           sessionId: (params['sessionId'] ?? '').toString(),
-          title: (toolCall['title'] ?? 'Tool permission request').toString(),
+          title: title,
           options: options,
+          toolKind: toolKind,
+          isMcpTool: isMcpTool,
         ),
       );
     }
