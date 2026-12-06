@@ -113,10 +113,10 @@ class _AcpChatViewState extends State<AcpChatView> {
                     FilterChip(
                       label: Text(
                         vm.autoApprovedMcpCount > 0
-                            ? 'Auto-Approve MCP (${vm.autoApprovedMcpCount})'
-                            : 'Auto-Approve MCP',
+                            ? 'Auto-Approve All (${vm.autoApprovedMcpCount})'
+                            : 'Auto-Approve All',
                       ),
-                      selected: vm.autoApproveMcpPermissions,
+                      selected: vm.autoApproveAllPermissions,
                       onSelected: (val) =>
                           vm.updateAcpSettings(autoApproveMcp: val),
                     ),

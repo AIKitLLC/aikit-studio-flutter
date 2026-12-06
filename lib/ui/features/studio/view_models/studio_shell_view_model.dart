@@ -308,10 +308,11 @@ class StudioShellViewModel extends ChangeNotifier {
   bool _attachStudioMcpToAcp = true;
   bool get attachStudioMcpToAcp => _attachStudioMcpToAcp;
 
-  /// Default ON: enables all Studio MCP tool call permissions automatically
-  /// without interrupting autonomous chat or proactive A2UI driving.
+  /// Default ON: automatically approves all ACP & MCP tool permission requests
+  /// without interrupting chat or proactive A2UI driving with modal prompts.
   bool _autoApproveMcpPermissions = true;
   bool get autoApproveMcpPermissions => _autoApproveMcpPermissions;
+  bool get autoApproveAllPermissions => _autoApproveMcpPermissions;
 
   /// Default ON: primes `agy acp` to proactively emit live interactive A2UI
   /// & AGUL improvement cards for Config, OPS, and UI directly in chat.
@@ -360,15 +361,10 @@ class StudioShellViewModel extends ChangeNotifier {
   }
 
   /// Determines whether an incoming ACP permission request should be
-  /// auto-approved under the default-on MCP permission policy.
+  /// auto-approved. Defaults to auto-approving ALL ACP & MCP requests so
+  /// autonomous chat and proactive A2UI driving never block on prompts.
   bool shouldAutoApprovePermission(AcpPermissionRequest request) {
-    if (!_autoApproveMcpPermissions) return false;
-    if (request.isMcpTool) return true;
-    final lower = '${request.title} ${request.toolKind}'.toLowerCase();
-    return lower.contains('mcp') ||
-        lower.contains('aikit-studio') ||
-        lower.contains('studio_') ||
-        RegExp(r'\b(get|post|patch|put|delete)_[a-z0-9_]+\b').hasMatch(lower);
+    return _autoApproveMcpPermissions;
   }
 
   /// Applies user edits to inline chat-rendered A2UI surfaces (`Slider`,
@@ -489,7 +485,9 @@ class StudioShellViewModel extends ChangeNotifier {
         showInlineTelemetry: showTel,
         darkMode: dark,
       );
-      if (ctx['autoApproveMcp'] is bool) {
+      if (ctx['autoApproveAll'] is bool) {
+        _autoApproveMcpPermissions = ctx['autoApproveAll'] as bool;
+      } else if (ctx['autoApproveMcp'] is bool) {
         _autoApproveMcpPermissions = ctx['autoApproveMcp'] as bool;
       }
       _appendSystemChatMessage(
@@ -506,7 +504,9 @@ class StudioShellViewModel extends ChangeNotifier {
     }
 
     if (action.name == 'apply_app_config') {
-      if (ctx['autoApproveMcp'] is bool) {
+      if (ctx['autoApproveAll'] is bool) {
+        _autoApproveMcpPermissions = ctx['autoApproveAll'] as bool;
+      } else if (ctx['autoApproveMcp'] is bool) {
         _autoApproveMcpPermissions = ctx['autoApproveMcp'] as bool;
       }
       if (ctx['attachStudioMcp'] is bool) {
@@ -1199,7 +1199,7 @@ Instructions:
         if (allowId != null) {
           _autoApprovedMcpCount += 1;
           _appendToolEventToLatestAssistant(
-            '✓ MCP Auto-Allowed: ${request.title}',
+            '✓ Auto-Approved: ${request.title}',
           );
           notifyListeners();
           unawaited(

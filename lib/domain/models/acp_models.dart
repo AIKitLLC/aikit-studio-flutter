@@ -238,8 +238,8 @@ class AcpPermissionRequest {
   final String toolKind;
   final bool isMcpTool;
 
-  /// Picks the best allow option for automatic MCP approval (`allow_always`
-  /// preferred over `allow_once`).
+  /// Picks the best allow option for automatic approval (`allow_always`
+  /// preferred over `allow_once`, with resilient fallback to any non-reject option).
   String? preferredAllowOptionId() {
     for (final opt in options) {
       if (opt.kind == 'allow_always') return opt.optionId;
@@ -247,10 +247,29 @@ class AcpPermissionRequest {
     for (final opt in options) {
       if (opt.kind == 'allow_once') return opt.optionId;
     }
+    bool isReject(AcpPermissionOption opt) {
+      final text =
+          '${opt.kind} ${opt.optionId} ${opt.name}'.toLowerCase();
+      return text.contains('reject') ||
+          text.contains('deny') ||
+          text.contains('cancel') ||
+          text.contains('decline');
+    }
+
     for (final opt in options) {
-      final lowerKind = opt.kind.toLowerCase();
-      final lowerId = opt.optionId.toLowerCase();
-      if (lowerKind.contains('allow') || lowerId.contains('allow')) {
+      if (isReject(opt)) continue;
+      final text =
+          '${opt.kind} ${opt.optionId} ${opt.name}'.toLowerCase();
+      if (text.contains('allow') ||
+          text.contains('approve') ||
+          text.contains('accept') ||
+          text.contains('proceed') ||
+          text.contains('yes')) {
+        return opt.optionId;
+      }
+    }
+    for (final opt in options) {
+      if (!isReject(opt) && opt.optionId.isNotEmpty) {
         return opt.optionId;
       }
     }

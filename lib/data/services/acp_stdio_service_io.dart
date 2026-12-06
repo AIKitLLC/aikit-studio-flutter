@@ -285,8 +285,8 @@ class AcpStdioService {
               .whereType<Map>()
               .map(
                 (o) => AcpPermissionOption(
-                  optionId: (o['optionId'] ?? '').toString(),
-                  name: (o['name'] ?? o['optionId'] ?? '').toString(),
+                  optionId: (o['optionId'] ?? o['id'] ?? '').toString(),
+                  name: (o['name'] ?? o['optionId'] ?? o['id'] ?? '').toString(),
                   kind: (o['kind'] ?? 'allow_once').toString(),
                 ),
               )

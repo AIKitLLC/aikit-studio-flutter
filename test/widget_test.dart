@@ -16,7 +16,7 @@ void main() {
     // Tab 0: Chat-First Proactive Dynamic A2UI Workspace
     expect(find.text('AI Kit Studio'), findsOneWidget);
     expect(find.textContaining('Local ACP Runtime'), findsOneWidget);
-    expect(find.text('Auto-Approve MCP'), findsOneWidget);
+    expect(find.text('Auto-Approve All'), findsOneWidget);
     expect(find.text('Proactive A2UI'), findsOneWidget);
     expect(find.text('Propose Config'), findsOneWidget);
     expect(find.text('Propose OPS'), findsOneWidget);

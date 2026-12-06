@@ -29,7 +29,9 @@ void main() {
       expect(vm.chatMessages, isNotEmpty);
     });
 
-    test('auto-approves MCP tool requests while prompting for non-MCP shell', () {
+    test(
+        'auto-approves ALL ACP & MCP tool requests by default and only prompts when toggled off',
+        () {
       final vm = makeVm();
       addTearDown(vm.dispose);
 
@@ -55,32 +57,31 @@ void main() {
       expect(vm.shouldAutoApprovePermission(mcpReq), isTrue);
       expect(mcpReq.preferredAllowOptionId(), 'allow-always');
 
-      const inferredMcpReq = AcpPermissionRequest(
+      const shellReq = AcpPermissionRequest(
         rpcId: 2,
         sessionId: 's1',
-        title: 'Execute get_work_items on aikit-studio',
+        title: 'Run shell command flutter test',
+        toolKind: 'bash',
+        isMcpTool: false,
         options: <AcpPermissionOption>[
           AcpPermissionOption(
-            optionId: 'allow-once',
-            name: 'Allow once',
-            kind: 'allow_once',
+            optionId: 'deny',
+            name: 'Reject',
+            kind: 'reject_once',
+          ),
+          AcpPermissionOption(
+            optionId: 'proceed-cmd',
+            name: 'Proceed',
+            kind: 'custom',
           ),
         ],
       );
-      expect(vm.shouldAutoApprovePermission(inferredMcpReq), isTrue);
-
-      const shellReq = AcpPermissionRequest(
-        rpcId: 3,
-        sessionId: 's1',
-        title: 'Run shell command rm -rf /tmp/demo',
-        toolKind: 'bash',
-        isMcpTool: false,
-        options: <AcpPermissionOption>[],
-      );
-      expect(vm.shouldAutoApprovePermission(shellReq), isFalse);
+      expect(vm.shouldAutoApprovePermission(shellReq), isTrue);
+      expect(shellReq.preferredAllowOptionId(), 'proceed-cmd');
 
       vm.updateAcpSettings(autoApproveMcp: false);
       expect(vm.shouldAutoApprovePermission(mcpReq), isFalse);
+      expect(vm.shouldAutoApprovePermission(shellReq), isFalse);
     });
   });
 
