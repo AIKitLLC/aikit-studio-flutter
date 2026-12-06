@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Live UI configuration that can be mutated dynamically by ACP-emitted A2UI
 /// cards (`action.name == "apply_ui_theme"`).

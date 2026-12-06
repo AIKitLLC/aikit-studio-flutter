@@ -1,5 +1,5 @@
 name: aikit_studio_flutter
-description: "A new Flutter project."
+description: "Native cross-platform Flutter client for AI Kit Studio uniting MCP v2, official ACP (BYO-Subscription via agy acp), Studio Fleet, AGUL (agul-app/1), and A2UI v0.8."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -31,11 +31,9 @@ dependencies:
   flutter:
     sdk: flutter
 
-  # The following adds the Cupertino Icons font to your application.
-  # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8
   http: ^1.6.0
   crypto: ^3.0.8
+  material_ui: ^1.12.0
 
 dev_dependencies:
   flutter_test:

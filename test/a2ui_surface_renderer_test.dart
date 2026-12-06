@@ -1,6 +1,6 @@
 import 'package:aikit_studio_flutter/domain/models/a2ui_models.dart';
 import 'package:aikit_studio_flutter/ui/core/a2ui/a2ui_surface_renderer.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/a2ui/a2ui_surface_renderer.dart';
 import '../view_models/studio_shell_view_model.dart';
