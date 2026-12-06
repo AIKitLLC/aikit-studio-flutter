@@ -41,6 +41,13 @@ class AcpStdioService {
     required String modelId,
   }) async {}
 
+  Future<void> setMode({
+    required String sessionId,
+    required String modeId,
+  }) async {}
+
+  Future<void> closeSession(String sessionId) async {}
+
   Future<void> cancelSession(String sessionId) async {}
 
   Future<void> respondPermission({

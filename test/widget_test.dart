@@ -18,6 +18,8 @@ void main() {
     expect(find.textContaining('Local ACP Runtime'), findsOneWidget);
     expect(find.text('Auto-Approve All'), findsOneWidget);
     expect(find.text('Proactive A2UI'), findsOneWidget);
+    expect(find.text('Main Copilot'), findsOneWidget);
+    expect(find.text('New Thread'), findsOneWidget);
     expect(find.text('Propose Config'), findsOneWidget);
     expect(find.text('Propose OPS'), findsOneWidget);
     expect(find.text('Propose UI'), findsOneWidget);
@@ -43,6 +45,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('Live AGUL Telemetry'), findsOneWidget);
+    expect(find.text('Drive Parallel (3/3)'), findsOneWidget);
     expect(find.text('Drive with AGY ACP (Local)'), findsWidgets);
 
     // Tab 2: MCP v2 Explorer

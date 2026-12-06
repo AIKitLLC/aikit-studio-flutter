@@ -57,7 +57,11 @@ class StudioShellView extends StatelessWidget {
                             ? const Color(0xFF10B981)
                             : Colors.grey,
                       ),
-                      label: const Text('ACP'),
+                      label: Text(
+                        viewModel.activeWorkSlotCount > 0
+                            ? 'ACP · ${viewModel.activeWorkSlotCount}/${viewModel.maxConcurrency}'
+                            : 'ACP',
+                      ),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => viewModel.selectTab(0),
                     ),

@@ -60,11 +60,12 @@ flutter run -d macos
 ```
 
 ### Connecting Live Services (5 Workspaces)
-- **Chat & A2UI (Tab 0 — Chat-First Dynamic UI Copilot):**
-  - **All Studio MCP v2 call permissions are enabled & auto-approved by default** (`Auto-Approve MCP` + `Attach Studio MCP v2` + `Proactive A2UI` all default ON on full read-write `/mcp/v2`).
+- **Chat & A2UI (Tab 0 — Chat-First Dynamic UI Copilot + Parallel Thread Lanes):**
+  - **All ACP & Studio MCP v2 permission requests are auto-approved by default** (`Auto-Approve All` + native `session/set_mode: "auto"` + `Attach Studio MCP v2` + `Proactive A2UI` all default ON on full read-write `/mcp/v2`).
+  - **Multi-Work-Item Concurrent Execution Pool (3 parallel slots by default, tunable 1–6):** Multiplexes multiple independent `session/new` sessions over one `agy acp --stdio` process with isolated streaming lanes (`Main Copilot`, `WI #1`, `WI #2`, `Fleet · ...`, plus `+ New Thread`), routing chunks and auto-approvals cleanly by `sessionId`.
   - Chat naturally or click **Propose Config**, **Propose OPS**, **Propose UI**, or **Full Audit (Config · OPS · UI)** so `agy acp` audits live Studio state via MCP and proactively emits interactive **A2UI v0.8** & **AGUL** upgrade cards right inside the chat stream.
-  - Clicking host-executable A2UI actions (`apply_ui_theme`, `apply_app_config`, `execute_mcp_operation`, `drive_work_item_acp`, `dispatch_fleet_task`) immediately mutates the running Flutter app's theme/density/layout/config or runs MCP ops live and feeds the outcome back to `agy acp`.
-- **Drive (Tab 1 — 2-Way Fleet Mission Control):** Click **Enable Fleet Node** (auto-generates an enroll code via MCP v2 or paste one manually), watch live **AGUL** queue telemetry, click **Drive with AGY ACP (Local)** or **Dispatch via Studio Fleet** on any dynamic **A2UI** Work Item card, or toggle **Continuous Auto-Drive**.
+  - Clicking host-executable A2UI actions (`apply_ui_theme`, `apply_app_config`, `execute_mcp_operation`, `drive_work_item_acp`, `dispatch_fleet_task`) immediately mutates the running Flutter app's theme/density/layout/config/concurrency or runs MCP ops live and feeds the outcome back to `agy acp`.
+- **Drive (Tab 1 — 2-Way Fleet Mission Control):** Click **Enable Fleet Node** (auto-signs into MCP v2, auto-discovers numeric Studio Organization IDs via `get_organizations`, and claims up to `maxConcurrency` Fleet tasks concurrently), choose **Parallel Slots (1–6)**, click **Drive Parallel (N/N)** to saturate all slots simultaneously, watch live **AGUL** telemetry, or toggle **Continuous Auto-Drive**.
 - **MCP v2 (Tab 2):** Click **Sign in with AI Kit Studio** (1-click browser OAuth 2.1 + PKCE with loopback callback + `0600` local credential cache and silent refresh). Search and execute any of the 220+ Studio operations via auto-generated **AGUL** forms.
 - **AGUL UI (Tab 3):** Test deterministic `agul-app/1` specs natively.
 - **A2UI (Tab 4):** Interact with live WHY approval & Tier B approval surfaces, or inject raw A2UI v0.8 JSONL streams.

@@ -97,6 +97,8 @@ class StudioDynamicUiBuilder {
     required bool acpConnected,
     required bool continuousDriveOn,
     required int fleetTasksCompleted,
+    int localActiveSlots = 0,
+    int maxConcurrency = 3,
   }) {
     final working = workItems.where((w) => w.state == 'working').length;
     final needsInput = workItems.where((w) => w.state == 'needs_input').length;
@@ -157,7 +159,8 @@ class StudioDynamicUiBuilder {
               ? 'Fleet Node Online · Ready for Studio Tasks'
               : 'Connect MCP + ACP + Fleet for 2-Way Drive',
       'readiness': readiness.clamp(0, 100),
-      'slots': '$working / 3 working · $stopped queued',
+      'slots':
+          '$localActiveSlots / $maxConcurrency local ACP · $working Studio working · $stopped queued',
       'fleetCompleted': '$fleetTasksCompleted completed',
       'queueChart': <Map<String, dynamic>>[
         {'label': 'Working', 'value': working},

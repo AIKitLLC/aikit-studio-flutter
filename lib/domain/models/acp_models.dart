@@ -325,3 +325,74 @@ class AcpChatMessage {
     );
   }
 }
+
+/// Independent execution lane bound to its own multiplexed ACP `sessionId`
+/// so multiple Work Items, Fleet tasks, and Copilot chats can run concurrently.
+@immutable
+class AcpExecutionLane {
+  const AcpExecutionLane({
+    required this.laneId,
+    required this.title,
+    required this.kind,
+    this.workItemId,
+    this.fleetTaskId,
+    this.sessionId,
+    this.modelId,
+    this.isBusy = false,
+    this.isPrimed = false,
+    this.status = 'idle',
+    this.tokensUsed,
+    this.tokenWindow,
+    this.error,
+    this.messages = const <AcpChatMessage>[],
+  });
+
+  final String laneId;
+  final String title;
+  final String kind; // 'copilot' | 'work_item' | 'fleet_task'
+  final String? workItemId;
+  final String? fleetTaskId;
+  final String? sessionId;
+  final String? modelId;
+  final bool isBusy;
+  final bool isPrimed;
+  final String status; // 'idle' | 'running' | 'completed' | 'failed'
+  final int? tokensUsed;
+  final int? tokenWindow;
+  final String? error;
+  final List<AcpChatMessage> messages;
+
+  bool get isWorkerSlot => kind == 'work_item' || kind == 'fleet_task';
+
+  AcpExecutionLane copyWith({
+    String? title,
+    String? sessionId,
+    bool clearSessionId = false,
+    String? modelId,
+    bool? isBusy,
+    bool? isPrimed,
+    String? status,
+    int? tokensUsed,
+    int? tokenWindow,
+    String? error,
+    bool clearError = false,
+    List<AcpChatMessage>? messages,
+  }) {
+    return AcpExecutionLane(
+      laneId: laneId,
+      title: title ?? this.title,
+      kind: kind,
+      workItemId: workItemId,
+      fleetTaskId: fleetTaskId,
+      sessionId: clearSessionId ? null : (sessionId ?? this.sessionId),
+      modelId: modelId ?? this.modelId,
+      isBusy: isBusy ?? this.isBusy,
+      isPrimed: isPrimed ?? this.isPrimed,
+      status: status ?? this.status,
+      tokensUsed: tokensUsed ?? this.tokensUsed,
+      tokenWindow: tokenWindow ?? this.tokenWindow,
+      error: clearError ? null : (error ?? this.error),
+      messages: messages ?? this.messages,
+    );
+  }
+}

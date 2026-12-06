@@ -322,28 +322,107 @@ class StudioShellViewModel extends ChangeNotifier {
   int _autoApprovedMcpCount = 0;
   int get autoApprovedMcpCount => _autoApprovedMcpCount;
 
-  bool _acpSessionPrimed = false;
+  /// Maximum number of concurrent Work Items / Fleet Tasks executing in
+  /// parallel over multiplexed ACP sessions (default 3 = AI Kit Studio slots).
+  int _maxConcurrency = 3;
+  int get maxConcurrency => _maxConcurrency;
+
+  final List<AcpExecutionLane> _lanes = <AcpExecutionLane>[
+    const AcpExecutionLane(
+      laneId: 'main',
+      title: 'Main Copilot',
+      kind: 'copilot',
+    ),
+  ];
+  List<AcpExecutionLane> get lanes => List<AcpExecutionLane>.unmodifiable(_lanes);
+
+  String _activeLaneId = 'main';
+  String get activeLaneId => _activeLaneId;
+
+  AcpExecutionLane get activeLane => _laneById(_activeLaneId) ?? _lanes.first;
 
   /// Persists live edits (Slider, CheckBox, TextField) made inside inline
   /// chat-rendered A2UI surfaces keyed by `surfaceId`.
   final Map<String, Map<String, dynamic>> _inlineA2uiOverrides =
       <String, Map<String, dynamic>>{};
 
-  bool _acpBusy = false;
-  bool get acpBusy => _acpBusy;
-  String? _acpError;
-  String? get acpError => _acpError;
-  int? _acpTokensUsed;
-  int? get acpTokensUsed => _acpTokensUsed;
-  int? _acpTokenWindow;
-  int? get acpTokenWindow => _acpTokenWindow;
+  bool _acpConnecting = false;
+  bool get acpBusy => _acpConnecting || activeLane.isBusy;
+  bool get anyLaneBusy => _lanes.any((l) => l.isBusy);
+  int get activeRunningLaneCount => _lanes.where((l) => l.isBusy).length;
+  int get activeWorkSlotCount =>
+      _lanes.where((l) => l.isWorkerSlot && l.isBusy).length;
+  int get availableWorkSlots =>
+      (_maxConcurrency - activeWorkSlotCount).clamp(0, _maxConcurrency);
 
-  final List<AcpChatMessage> _chatMessages = <AcpChatMessage>[];
+  /// All Work Item IDs currently executing concurrently across ACP lanes.
+  Set<String> get drivingWorkItemIds => _lanes
+      .where((l) => l.kind == 'work_item' && l.isBusy && l.workItemId != null)
+      .map((l) => l.workItemId!)
+      .toSet();
+
+  String? get drivingWorkItemId =>
+      drivingWorkItemIds.isEmpty ? null : drivingWorkItemIds.first;
+
+  String? _acpError;
+  String? get acpError => activeLane.error ?? _acpError;
+  int? get acpTokensUsed => activeLane.tokensUsed;
+  int? get acpTokenWindow => activeLane.tokenWindow;
+
   List<AcpChatMessage> get chatMessages =>
-      List<AcpChatMessage>.unmodifiable(_chatMessages);
+      List<AcpChatMessage>.unmodifiable(activeLane.messages);
 
   AcpPermissionRequest? _pendingPermission;
   AcpPermissionRequest? get pendingPermission => _pendingPermission;
+
+  void selectLane(String laneId) {
+    if (_laneById(laneId) == null || _activeLaneId == laneId) return;
+    _activeLaneId = laneId;
+    notifyListeners();
+  }
+
+  /// Opens a new parallel Copilot chat lane so users can run multiple
+  /// independent conversations or audits side-by-side.
+  Future<AcpExecutionLane> createCopilotLane({String? title}) async {
+    final nextNum = _lanes.where((l) => l.kind == 'copilot').length + 1;
+    final laneId = 'copilot-${DateTime.now().microsecondsSinceEpoch}';
+    final lane = AcpExecutionLane(
+      laneId: laneId,
+      title: (title != null && title.trim().isNotEmpty)
+          ? title.trim()
+          : 'Thread #$nextNum',
+      kind: 'copilot',
+    );
+    _lanes.add(lane);
+    _activeLaneId = laneId;
+    notifyListeners();
+    if (acpConnected) {
+      try {
+        await _ensureLaneSession(laneId);
+      } catch (e) {
+        _mutateLane(laneId, (l) => l.copyWith(error: e.toString()));
+      }
+    }
+    return _laneById(laneId) ?? lane;
+  }
+
+  /// Closes a non-main lane and frees its multiplexed ACP session if open.
+  Future<void> closeLane(String laneId) async {
+    if (laneId == 'main') return;
+    final lane = _laneById(laneId);
+    if (lane == null) return;
+    if (lane.sessionId != null && acpConnected) {
+      if (lane.isBusy) {
+        await _acp.cancelSessionById(lane.sessionId!);
+      }
+      await _acp.closeSession(lane.sessionId!);
+    }
+    _lanes.removeWhere((l) => l.laneId == laneId);
+    if (_activeLaneId == laneId) {
+      _activeLaneId = 'main';
+    }
+    notifyListeners();
+  }
 
   void updateAcpSettings({
     String? executable,
@@ -351,12 +430,16 @@ class StudioShellViewModel extends ChangeNotifier {
     bool? attachStudioMcp,
     bool? autoApproveMcp,
     bool? proactiveA2ui,
+    int? maxConcurrency,
   }) {
     if (executable != null) _acpExecutable = executable;
     if (workspace != null) _acpWorkspace = workspace;
     if (attachStudioMcp != null) _attachStudioMcpToAcp = attachStudioMcp;
     if (autoApproveMcp != null) _autoApproveMcpPermissions = autoApproveMcp;
     if (proactiveA2ui != null) _proactiveA2uiEnabled = proactiveA2ui;
+    if (maxConcurrency != null) {
+      _maxConcurrency = maxConcurrency.clamp(1, 6);
+    }
     notifyListeners();
   }
 
@@ -392,38 +475,91 @@ class StudioShellViewModel extends ChangeNotifier {
     );
   }
 
+  List<Map<String, dynamic>> _buildAcpMcpServers() {
+    return <Map<String, dynamic>>[
+      if (_attachStudioMcpToAcp && _mcpConfig.hasToken)
+        LocalAcpRepository.buildStudioMcpServer(_mcpConfig),
+    ];
+  }
+
   Future<void> connectAcp() async {
-    _acpBusy = true;
+    _acpConnecting = true;
     _acpError = null;
-    _acpSessionPrimed = false;
+    for (var i = 0; i < _lanes.length; i++) {
+      _lanes[i] = _lanes[i].copyWith(
+        clearSessionId: true,
+        isPrimed: false,
+        isBusy: false,
+        clearError: true,
+      );
+    }
     notifyListeners();
     try {
-      final mcpServers = <Map<String, dynamic>>[
-        if (_attachStudioMcpToAcp && _mcpConfig.hasToken)
-          LocalAcpRepository.buildStudioMcpServer(_mcpConfig),
-      ];
+      final mcpServers = _buildAcpMcpServers();
       final result = await _acp.connect(
         executable: _acpExecutable,
         workspacePath: _acpWorkspace,
         mcpServers: mcpServers,
+        modeId: _autoApproveMcpPermissions ? 'auto' : null,
+      );
+      _mutateLane(
+        'main',
+        (l) => l.copyWith(
+          sessionId: result.session.sessionId,
+          modelId: result.session.currentModelId,
+          isPrimed: false,
+        ),
+        notify: false,
       );
       final mcpBadge = mcpServers.isNotEmpty
-          ? ' • Studio MCP v2 attached (auto-approve ON)'
-          : (_autoApproveMcpPermissions ? ' • MCP auto-approve ON' : '');
-      _chatMessages.add(
-        AcpChatMessage(
-          id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
-          role: 'system',
-          text:
-              'Connected to ${result.agent.name} v${result.agent.version} (ACP v${result.agent.protocolVersion}) • Session ${result.session.sessionId.substring(0, result.session.sessionId.length.clamp(0, 8))} • ${result.session.availableModels.length} models$mcpBadge.',
-        ),
+          ? ' • Studio MCP v2 attached • $_maxConcurrency parallel slots'
+          : ' • $_maxConcurrency parallel slots';
+      _appendSystemChatMessage(
+        'Connected to ${result.agent.name} v${result.agent.version} (ACP v${result.agent.protocolVersion}) • Session ${result.session.sessionId.substring(0, result.session.sessionId.length.clamp(0, 8))} • ${result.session.availableModels.length} models$mcpBadge.',
+        laneId: 'main',
       );
     } catch (e) {
       _acpError = e.toString();
     } finally {
-      _acpBusy = false;
+      _acpConnecting = false;
       notifyListeners();
     }
+  }
+
+  Future<String> _ensureLaneSession(String laneId) async {
+    final lane = _laneById(laneId);
+    if (lane == null) {
+      throw StateError('Unknown ACP lane: $laneId');
+    }
+    if (lane.sessionId != null && lane.sessionId!.isNotEmpty) {
+      return lane.sessionId!;
+    }
+    if (laneId == 'main' && _acp.session != null) {
+      final primary = _acp.session!;
+      _mutateLane(
+        'main',
+        (l) => l.copyWith(
+          sessionId: primary.sessionId,
+          modelId: primary.currentModelId,
+        ),
+      );
+      return primary.sessionId;
+    }
+    final created = await _acp.openAdditionalSession(
+      workspacePath: _acpWorkspace,
+      mcpServers: _buildAcpMcpServers(),
+      preferredModelId: _acp.session?.currentModelId,
+      modeId: _autoApproveMcpPermissions ? 'auto' : null,
+    );
+    _mutateLane(
+      laneId,
+      (l) => l.copyWith(
+        sessionId: created.sessionId,
+        modelId: created.currentModelId,
+        isPrimed: false,
+      ),
+    );
+    return created.sessionId;
   }
 
   /// Launches a proactive ACP improvement audit for Config, OPS, UI, or All 3,
@@ -442,15 +578,9 @@ class StudioShellViewModel extends ChangeNotifier {
     };
 
     if (!acpConnected) {
-      _chatMessages.add(
-        AcpChatMessage(
-          id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
-          role: 'system',
-          text:
-              'Start your local AGY ACP session above to run "$label" live with Studio MCP v2.',
-        ),
+      _appendSystemChatMessage(
+        'Start your local AGY ACP session above to run "$label" live with Studio MCP v2.',
       );
-      notifyListeners();
       return;
     }
 
@@ -493,7 +623,7 @@ class StudioShellViewModel extends ChangeNotifier {
       _appendSystemChatMessage(
         'Applied dynamic A2UI UI upgrade → accent=${_uiPreferences.accentName}, density=${_uiPreferences.density}, width=${_uiPreferences.chatMaxWidth.round()}px, MCP auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}.',
       );
-      if (acpConnected && !_acpBusy) {
+      if (acpConnected && !acpBusy) {
         await sendAcpPrompt(
           'Applied UI upgrade (${_uiPreferences.accentName} / ${_uiPreferences.density})',
           wireText:
@@ -514,6 +644,9 @@ class StudioShellViewModel extends ChangeNotifier {
       }
       if (ctx['proactiveA2ui'] is bool) {
         _proactiveA2uiEnabled = ctx['proactiveA2ui'] as bool;
+      }
+      if (ctx['maxConcurrency'] is num) {
+        _maxConcurrency = (ctx['maxConcurrency'] as num).toInt().clamp(1, 6);
       }
       if (ctx['mcpReadOnly'] is bool) {
         setMcpReadOnlySurface(ctx['mcpReadOnly'] as bool);
@@ -536,9 +669,9 @@ class StudioShellViewModel extends ChangeNotifier {
         toggleContinuousDrive(ctx['continuousDrive'] as bool);
       }
       _appendSystemChatMessage(
-        'Saved dynamic A2UI config → MCP auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}, attachMCP=${_attachStudioMcpToAcp ? 'ON' : 'OFF'}, surface=${mcpReadOnlySurface ? 'read-only' : 'full read-write'}.',
+        'Saved dynamic A2UI config → Auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}, slots=$_maxConcurrency, attachMCP=${_attachStudioMcpToAcp ? 'ON' : 'OFF'}, surface=${mcpReadOnlySurface ? 'read-only' : 'full read-write'}.',
       );
-      if (acpConnected && !_acpBusy) {
+      if (acpConnected && !acpBusy) {
         await sendAcpPrompt(
           'Applied configuration proposal',
           wireText:
@@ -578,7 +711,7 @@ class StudioShellViewModel extends ChangeNotifier {
             ? '${res.rawText.substring(0, 320)}…'
             : res.rawText;
         _appendSystemChatMessage('Executed MCP `$toolName` → $summary');
-        if (acpConnected && !_acpBusy) {
+        if (acpConnected && !acpBusy) {
           await sendAcpPrompt(
             'Executed MCP `$toolName`',
             wireText:
@@ -597,7 +730,7 @@ class StudioShellViewModel extends ChangeNotifier {
       return;
     }
 
-    if (!acpConnected || _acpBusy) return;
+    if (!acpConnected || acpBusy) return;
     final payload = jsonEncode(action.toEnvelopeJson());
     await sendAcpPrompt(
       'Triggered A2UI action `${action.name}`',
@@ -606,15 +739,21 @@ class StudioShellViewModel extends ChangeNotifier {
     );
   }
 
-  void _appendSystemChatMessage(String text) {
-    _chatMessages.add(
-      AcpChatMessage(
-        id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
-        role: 'system',
-        text: text,
+  void _appendSystemChatMessage(String text, {String? laneId}) {
+    final targetId = laneId ?? _activeLaneId;
+    _mutateLane(
+      targetId,
+      (l) => l.copyWith(
+        messages: <AcpChatMessage>[
+          ...l.messages,
+          AcpChatMessage(
+            id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
+            role: 'system',
+            text: text,
+          ),
+        ],
       ),
     );
-    notifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -642,9 +781,6 @@ class StudioShellViewModel extends ChangeNotifier {
 
   bool _continuousDriveEnabled = false;
   bool get continuousDriveEnabled => _continuousDriveEnabled;
-
-  String? _drivingWorkItemId;
-  String? get drivingWorkItemId => _drivingWorkItemId;
 
   int _fleetTasksCompleted = 0;
   int get fleetTasksCompleted => _fleetTasksCompleted;
@@ -827,8 +963,8 @@ class StudioShellViewModel extends ChangeNotifier {
   void toggleContinuousDrive(bool enabled) {
     _continuousDriveEnabled = enabled;
     notifyListeners();
-    if (enabled && acpConnected && !_acpBusy) {
-      unawaited(_driveNextQueuedWorkItemIfIdle());
+    if (enabled && acpConnected) {
+      unawaited(driveQueuedWorkItemsParallel());
     }
   }
 
@@ -839,32 +975,99 @@ class StudioShellViewModel extends ChangeNotifier {
     if (workItemId.isEmpty) return;
 
     if (action.name == 'drive_work_item_acp') {
+      final existingLane = _laneById('wi:$workItemId');
+      if (existingLane != null && existingLane.isBusy) {
+        _activeLaneId = existingLane.laneId;
+        _selectedTab = 0;
+        notifyListeners();
+        return;
+      }
       await driveWorkItemWithAcp(workItemId);
     } else if (action.name == 'dispatch_fleet_task') {
       await dispatchWorkItemToFleet(workItemId);
     }
   }
 
-  /// Drives a Studio Work Item locally through `agy acp` (with Studio MCP v2
-  /// attached), instructing the agent to emit inline ```a2ui``` approval cards
-  /// whenever human decisions are needed.
-  Future<void> driveWorkItemWithAcp(String workItemId) async {
+  /// Launches up to [maxToStart] (defaults to [availableWorkSlots]) queued
+  /// (`stopped`) Work Items concurrently across multiplexed ACP lanes.
+  Future<int> driveQueuedWorkItemsParallel({int? maxToStart}) async {
+    if (!acpConnected) {
+      _fleetError = 'Start your local AGY ACP session first (Chat & A2UI tab).';
+      notifyListeners();
+      return 0;
+    }
+    final budget = (maxToStart ?? availableWorkSlots).clamp(0, availableWorkSlots);
+    if (budget <= 0) return 0;
+
+    final running = drivingWorkItemIds;
+    final candidates = _workItems
+        .where((w) => w.state == 'stopped' && !running.contains(w.id))
+        .take(budget)
+        .toList(growable: false);
+
+    for (final item in candidates) {
+      unawaited(driveWorkItemWithAcp(item.id, switchToChat: false));
+    }
+    return candidates.length;
+  }
+
+  /// Drives a Studio Work Item concurrently on its own dedicated multiplexed
+  /// ACP lane (`wi:<workItemId>`), allowing up to [maxConcurrency] Work Items
+  /// to stream and execute in parallel.
+  Future<void> driveWorkItemWithAcp(
+    String workItemId, {
+    bool switchToChat = true,
+  }) async {
     final item = _workItems.where((w) => w.id == workItemId).firstOrNull;
     if (item == null) return;
 
     if (!acpConnected) {
-      _fleetError = 'Start your local AGY ACP session first (ACP Chat tab).';
+      _fleetError = 'Start your local AGY ACP session first (Chat & A2UI tab).';
       notifyListeners();
       return;
     }
 
-    _drivingWorkItemId = workItemId;
+    final laneId = 'wi:${item.id}';
+    final existing = _laneById(laneId);
+    if (existing != null && existing.isBusy) {
+      if (switchToChat) {
+        _activeLaneId = laneId;
+        _selectedTab = 0;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (availableWorkSlots <= 0) {
+      _fleetError =
+          'All $_maxConcurrency concurrent ACP slots are busy. Increase Parallel Slots or wait for a lane to finish.';
+      notifyListeners();
+      return;
+    }
+
+    if (existing == null) {
+      _lanes.add(
+        AcpExecutionLane(
+          laneId: laneId,
+          title: item.title.length > 28
+              ? '${item.title.substring(0, 28)}…'
+              : item.title,
+          kind: 'work_item',
+          workItemId: item.id,
+          status: 'running',
+        ),
+      );
+    }
+
     _fleetError = null;
-    _selectedTab = 0; // Switch to Chat & A2UI so user sees live stream + A2UI cards
+    if (switchToChat) {
+      _activeLaneId = laneId;
+      _selectedTab = 0;
+    }
     notifyListeners();
 
     final drivePrompt = '''
-Drive AI Kit Studio Work Item `${item.id}` locally:
+Drive AI Kit Studio Work Item `${item.id}` locally on dedicated concurrent lane `$laneId`:
 - Title: ${item.title}
 - State: ${item.state} | Severity: ${item.severity}
 - GitHub: ${item.githubUrl ?? 'none'}
@@ -872,17 +1075,19 @@ Drive AI Kit Studio Work Item `${item.id}` locally:
 
 Instructions:
 1) Use local workspace tools and attached `aikit-studio` MCP v2 tools as needed.
-2) If you need a user decision or Tier B approval, emit an interactive A2UI v0.8 JSONL card inside a ```a2ui``` fenced code block (with surfaceUpdate, dataModelUpdate, beginRendering).
+2) If you need a user decision or want to propose a Config/OPS/UI improvement, emit an interactive A2UI v0.8 JSONL card inside a ```a2ui``` fenced code block (with surfaceUpdate, dataModelUpdate, beginRendering).
 3) Summarize progress, files touched, verification results, and clear next action.
 ''';
 
     try {
-      await sendAcpPrompt(drivePrompt);
+      await sendAcpPrompt(
+        'Drive Work Item: ${item.title}',
+        wireText: drivePrompt,
+        laneId: laneId,
+      );
     } finally {
-      _drivingWorkItemId = null;
-      notifyListeners();
       if (_continuousDriveEnabled) {
-        unawaited(_driveNextQueuedWorkItemIfIdle());
+        unawaited(driveQueuedWorkItemsParallel());
       }
     }
   }
@@ -945,7 +1150,10 @@ Instructions:
 
   void _startFleetLoops(FleetCredential cred) {
     _fleetClaimLoopActive = true;
-    final manifest = _fleet.buildManifest(computerName: _fleetComputerName);
+    final manifest = _fleet.buildManifest(
+      computerName: _fleetComputerName,
+      maxConcurrency: _maxConcurrency,
+    );
     final hash = _fleet.hashManifest(manifest);
 
     _fleetHeartbeatTimer?.cancel();
@@ -953,11 +1161,12 @@ Instructions:
       const Duration(seconds: 25),
       (_) async {
         try {
+          final active = activeWorkSlotCount;
           final stale = await _fleet.heartbeat(
             cred: cred,
             manifestHash: hash,
-            activeTaskCount: _acpBusy ? 1 : 0,
-            botStatus: _acpBusy ? 'working' : 'idle',
+            activeTaskCount: active,
+            botStatus: active >= _maxConcurrency ? 'working' : 'idle',
           );
           if (stale) {
             await _fleet.syncManifest(cred, manifest);
@@ -975,13 +1184,18 @@ Instructions:
   Future<void> _runFleetClaimLoop(FleetCredential cred) async {
     while (_fleetClaimLoopActive) {
       try {
-        if (_acpBusy || !acpConnected) {
+        final freeSlots = availableWorkSlots;
+        if (!acpConnected || freeSlots <= 0) {
           await Future<void>.delayed(const Duration(seconds: 2));
           continue;
         }
-        final claimed = await _fleet.claimTasks(cred: cred, maxTasks: 1, waitMs: 8000);
+        final claimed = await _fleet.claimTasks(
+          cred: cred,
+          maxTasks: freeSlots,
+          waitMs: 8000,
+        );
         for (final task in claimed) {
-          await _executeClaimedFleetTask(cred, task);
+          unawaited(_executeClaimedFleetTask(cred, task));
         }
       } catch (e) {
         if (!_fleetClaimLoopActive) break;
@@ -997,18 +1211,36 @@ Instructions:
     FleetTask task,
   ) async {
     _fleetTasks.insert(0, task);
+    final laneId = 'fleet:${task.taskId}';
+    if (_laneById(laneId) == null) {
+      final shortId = task.taskId.substring(0, task.taskId.length.clamp(0, 8));
+      _lanes.add(
+        AcpExecutionLane(
+          laneId: laneId,
+          title: 'Fleet · $shortId',
+          kind: 'fleet_task',
+          fleetTaskId: task.taskId,
+          status: 'running',
+        ),
+      );
+    }
     notifyListeners();
     try {
       await _fleet.postTaskMessage(
         cred: cred,
         taskId: task.taskId,
         kind: 'progress',
-        text: '[antigravity-acp] Driving task via Flutter Desktop ACP...',
+        text:
+            '[antigravity-acp] Driving task concurrently on lane `$laneId` (${activeWorkSlotCount + 1}/$_maxConcurrency slots)...',
       );
-      final beforeCount = _chatMessages.length;
-      await sendAcpPrompt(task.promptText);
-      final reply = _chatMessages.length > beforeCount
-          ? _chatMessages.last.text
+      await sendAcpPrompt(
+        'Fleet Task ${task.taskId}: ${task.toolName}',
+        wireText: task.promptText,
+        laneId: laneId,
+      );
+      final lane = _laneById(laneId);
+      final reply = (lane != null && lane.messages.isNotEmpty)
+          ? lane.messages.last.text
           : 'Completed via AGY ACP.';
       await _fleet.postTaskMessage(
         cred: cred,
@@ -1042,15 +1274,6 @@ Instructions:
       _fleetTasks[idx] = _fleetTasks[idx].copyWith(status: status, output: output);
       notifyListeners();
     }
-  }
-
-  Future<void> _driveNextQueuedWorkItemIfIdle() async {
-    if (!_continuousDriveEnabled || !acpConnected || _acpBusy || _pendingPermission != null) {
-      return;
-    }
-    final next = _workItems.where((w) => w.state == 'stopped').firstOrNull;
-    if (next == null) return;
-    await driveWorkItemWithAcp(next.id);
   }
 
   static String _originOf(String url) {
@@ -1096,65 +1319,91 @@ Instructions:
     await _acp.disconnect();
     _pendingPermission = null;
     _acpError = null;
-    _acpSessionPrimed = false;
+    _acpConnecting = false;
+    for (var i = 0; i < _lanes.length; i++) {
+      _lanes[i] = _lanes[i].copyWith(
+        clearSessionId: true,
+        isBusy: false,
+        isPrimed: false,
+        status: _lanes[i].status == 'running' ? 'idle' : _lanes[i].status,
+      );
+    }
     notifyListeners();
   }
 
   Future<void> selectAcpModel(String modelId) async {
     try {
-      await _acp.selectModel(modelId);
-      notifyListeners();
+      final sid = activeLane.sessionId ?? _acp.session?.sessionId;
+      if (sid != null) {
+        await _acp.selectModelForSession(sid, modelId);
+        _mutateLane(activeLane.laneId, (l) => l.copyWith(modelId: modelId));
+      } else {
+        await _acp.selectModel(modelId);
+        notifyListeners();
+      }
     } catch (e) {
       _acpError = e.toString();
       notifyListeners();
     }
   }
 
-  Future<void> sendAcpPrompt(String text, {String? wireText}) async {
+  Future<void> sendAcpPrompt(
+    String text, {
+    String? wireText,
+    String? laneId,
+  }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || _acpBusy) return;
+    final targetLaneId = laneId ?? _activeLaneId;
+    final lane = _laneById(targetLaneId);
+    if (trimmed.isEmpty || lane == null || lane.isBusy) return;
 
-    var outbound = (wireText ?? trimmed).trim();
-    if (_proactiveA2uiEnabled && !_acpSessionPrimed) {
-      final primer = AcpProactiveProtocol.buildSessionPrimer(
-        mcpConnected: _mcp.isConnected,
-        mcpReadOnly: mcpReadOnlySurface,
-        autoApproveMcp: _autoApproveMcpPermissions,
-        fleetOnline: fleetOnline,
-        continuousDrive: _continuousDriveEnabled,
-        uiPrefs: _uiPreferences,
-      );
-      outbound = '$primer\nUser message:\n$outbound';
-      _acpSessionPrimed = true;
-    }
-
-    _chatMessages.add(
-      AcpChatMessage(
-        id: 'usr-${DateTime.now().microsecondsSinceEpoch}',
-        role: 'user',
-        text: trimmed,
+    _mutateLane(
+      targetLaneId,
+      (l) => l.copyWith(
+        isBusy: true,
+        status: 'running',
+        clearError: true,
+        messages: <AcpChatMessage>[
+          ...l.messages,
+          AcpChatMessage(
+            id: 'usr-${DateTime.now().microsecondsSinceEpoch}',
+            role: 'user',
+            text: trimmed,
+          ),
+          AcpChatMessage(
+            id: 'ast-${DateTime.now().microsecondsSinceEpoch}',
+            role: 'assistant',
+            text: '',
+            isStreaming: true,
+          ),
+        ],
       ),
     );
-    _chatMessages.add(
-      AcpChatMessage(
-        id: 'ast-${DateTime.now().microsecondsSinceEpoch}',
-        role: 'assistant',
-        text: '',
-        isStreaming: true,
-      ),
-    );
-    _acpBusy = true;
-    _acpError = null;
-    notifyListeners();
 
+    var succeeded = true;
     try {
-      await _acp.prompt(outbound);
+      final sessionId = await _ensureLaneSession(targetLaneId);
+      final latestLane = _laneById(targetLaneId) ?? lane;
+      var outbound = (wireText ?? trimmed).trim();
+      if (_proactiveA2uiEnabled && !latestLane.isPrimed) {
+        final primer = AcpProactiveProtocol.buildSessionPrimer(
+          mcpConnected: _mcp.isConnected,
+          mcpReadOnly: mcpReadOnlySurface,
+          autoApproveMcp: _autoApproveMcpPermissions,
+          fleetOnline: fleetOnline,
+          continuousDrive: _continuousDriveEnabled,
+          uiPrefs: _uiPreferences,
+        );
+        outbound = '$primer\nUser message:\n$outbound';
+        _mutateLane(targetLaneId, (l) => l.copyWith(isPrimed: true), notify: false);
+      }
+      await _acp.promptSession(sessionId, outbound);
     } catch (e) {
-      _acpError = e.toString();
-      _appendToLatestAssistant('\n[Error: $e]');
+      succeeded = false;
+      _mutateLane(targetLaneId, (l) => l.copyWith(error: e.toString()), notify: false);
+      _appendToLatestAssistant(targetLaneId, '\n[Error: $e]');
     } finally {
-      _finalizeLatestAssistant();
-      _acpBusy = false;
+      _finalizeLatestAssistant(targetLaneId, failed: !succeeded);
       notifyListeners();
     }
   }
@@ -1169,22 +1418,30 @@ Instructions:
 
   void _listenToAcp() {
     _acpUpdateSub = _acp.updates.listen((update) {
+      final laneId = _laneIdForSession(update.sessionId);
       switch (update.kind) {
         case AcpUpdateKind.messageChunk:
-          _appendToLatestAssistant(update.text);
+          _appendToLatestAssistant(laneId, update.text);
           break;
         case AcpUpdateKind.thoughtChunk:
-          _appendThoughtToLatestAssistant(update.text);
+          _appendThoughtToLatestAssistant(laneId, update.text);
           break;
         case AcpUpdateKind.toolCall:
         case AcpUpdateKind.toolCallUpdate:
           _appendToolEventToLatestAssistant(
+            laneId,
             '${update.toolTitle} (${update.toolStatus})',
           );
           break;
         case AcpUpdateKind.usageUpdate:
-          _acpTokensUsed = update.tokensUsed;
-          _acpTokenWindow = update.tokenWindow;
+          _mutateLane(
+            laneId,
+            (l) => l.copyWith(
+              tokensUsed: update.tokensUsed,
+              tokenWindow: update.tokenWindow,
+            ),
+            notify: false,
+          );
           break;
         case AcpUpdateKind.availableCommands:
         case AcpUpdateKind.unknown:
@@ -1194,11 +1451,13 @@ Instructions:
     });
 
     _acpPermSub = _acp.permissionRequests.listen((request) {
+      final laneId = _laneIdForSession(request.sessionId);
       if (shouldAutoApprovePermission(request)) {
         final allowId = request.preferredAllowOptionId();
         if (allowId != null) {
           _autoApprovedMcpCount += 1;
           _appendToolEventToLatestAssistant(
+            laneId,
             '✓ Auto-Approved: ${request.title}',
           );
           notifyListeners();
@@ -1213,31 +1472,98 @@ Instructions:
     });
   }
 
-  void _appendToLatestAssistant(String chunk) {
-    if (_chatMessages.isEmpty || _chatMessages.last.role != 'assistant') return;
-    final last = _chatMessages.last;
-    _chatMessages[_chatMessages.length - 1] =
-        last.copyWith(text: last.text + chunk);
+  AcpExecutionLane? _laneById(String laneId) {
+    for (final l in _lanes) {
+      if (l.laneId == laneId) return l;
+    }
+    return null;
   }
 
-  void _appendThoughtToLatestAssistant(String chunk) {
-    if (_chatMessages.isEmpty || _chatMessages.last.role != 'assistant') return;
-    final last = _chatMessages.last;
-    _chatMessages[_chatMessages.length - 1] =
-        last.copyWith(thought: last.thought + chunk);
+  String _laneIdForSession(String sessionId) {
+    if (sessionId.isNotEmpty) {
+      for (final l in _lanes) {
+        if (l.sessionId == sessionId) return l.laneId;
+      }
+    }
+    return _activeLaneId;
   }
 
-  void _appendToolEventToLatestAssistant(String event) {
-    if (_chatMessages.isEmpty || _chatMessages.last.role != 'assistant') return;
-    final last = _chatMessages.last;
-    _chatMessages[_chatMessages.length - 1] =
-        last.copyWith(toolEvents: <String>[...last.toolEvents, event]);
+  void _mutateLane(
+    String laneId,
+    AcpExecutionLane Function(AcpExecutionLane) update, {
+    bool notify = true,
+  }) {
+    final idx = _lanes.indexWhere((l) => l.laneId == laneId);
+    if (idx < 0) return;
+    _lanes[idx] = update(_lanes[idx]);
+    if (notify) notifyListeners();
   }
 
-  void _finalizeLatestAssistant() {
-    if (_chatMessages.isEmpty || _chatMessages.last.role != 'assistant') return;
-    _chatMessages[_chatMessages.length - 1] =
-        _chatMessages.last.copyWith(isStreaming: false);
+  void _appendToLatestAssistant(String laneId, String chunk) {
+    _mutateLane(
+      laneId,
+      (lane) {
+        if (lane.messages.isEmpty || lane.messages.last.role != 'assistant') {
+          return lane;
+        }
+        final next = List<AcpChatMessage>.from(lane.messages);
+        next[next.length - 1] =
+            next.last.copyWith(text: next.last.text + chunk);
+        return lane.copyWith(messages: next);
+      },
+      notify: false,
+    );
+  }
+
+  void _appendThoughtToLatestAssistant(String laneId, String chunk) {
+    _mutateLane(
+      laneId,
+      (lane) {
+        if (lane.messages.isEmpty || lane.messages.last.role != 'assistant') {
+          return lane;
+        }
+        final next = List<AcpChatMessage>.from(lane.messages);
+        next[next.length - 1] =
+            next.last.copyWith(thought: next.last.thought + chunk);
+        return lane.copyWith(messages: next);
+      },
+      notify: false,
+    );
+  }
+
+  void _appendToolEventToLatestAssistant(String laneId, String event) {
+    _mutateLane(
+      laneId,
+      (lane) {
+        if (lane.messages.isEmpty || lane.messages.last.role != 'assistant') {
+          return lane;
+        }
+        final next = List<AcpChatMessage>.from(lane.messages);
+        next[next.length - 1] = next.last.copyWith(
+          toolEvents: <String>[...next.last.toolEvents, event],
+        );
+        return lane.copyWith(messages: next);
+      },
+      notify: false,
+    );
+  }
+
+  void _finalizeLatestAssistant(String laneId, {required bool failed}) {
+    _mutateLane(
+      laneId,
+      (lane) {
+        final next = List<AcpChatMessage>.from(lane.messages);
+        if (next.isNotEmpty && next.last.role == 'assistant') {
+          next[next.length - 1] = next.last.copyWith(isStreaming: false);
+        }
+        return lane.copyWith(
+          messages: next,
+          isBusy: false,
+          status: failed ? 'failed' : 'completed',
+        );
+      },
+      notify: false,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1335,19 +1661,26 @@ Instructions:
   }
 
   void _seedInitialDemoState() {
-    _chatMessages.add(
-      AcpChatMessage(
-        id: 'ast-welcome-a2ui',
-        role: 'assistant',
-        text: AcpProactiveProtocol.buildWelcomeDynamicA2uiMessage(
-          autoApproveMcp: _autoApproveMcpPermissions,
-          uiPrefs: _uiPreferences,
-        ),
-        toolEvents: const <String>[
-          'MCP v2 Full Access (Default ON)',
-          'Proactive A2UI Copilot Ready',
+    _mutateLane(
+      'main',
+      (l) => l.copyWith(
+        messages: <AcpChatMessage>[
+          AcpChatMessage(
+            id: 'ast-welcome-a2ui',
+            role: 'assistant',
+            text: AcpProactiveProtocol.buildWelcomeDynamicA2uiMessage(
+              autoApproveMcp: _autoApproveMcpPermissions,
+              uiPrefs: _uiPreferences,
+            ),
+            toolEvents: const <String>[
+              'MCP v2 Full Access (Default ON)',
+              'Multi-Session Pool (3 Parallel Slots)',
+              'Proactive A2UI Copilot Ready',
+            ],
+          ),
         ],
       ),
+      notify: false,
     );
 
     _agulSpec = AgulAppSpec.fromJson(<String, dynamic>{

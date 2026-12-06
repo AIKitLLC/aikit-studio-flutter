@@ -78,7 +78,10 @@ Let me know if you want to proceed.
 
       expect(res.spec.specVersion, 'agul-app/1');
       expect(res.data['readiness'], 100);
-      expect(res.data['slots'], '1 / 3 working · 1 queued');
+      expect(
+        res.data['slots'],
+        '0 / 3 local ACP · 1 Studio working · 1 queued',
+      );
       expect(res.data['fleetCompleted'], '4 completed');
     });
 

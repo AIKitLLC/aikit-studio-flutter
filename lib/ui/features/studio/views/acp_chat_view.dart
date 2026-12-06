@@ -76,7 +76,7 @@ class _AcpChatViewState extends State<AcpChatView> {
                     Chip(
                       label: Text(
                         vm.acpConnected
-                            ? 'ONLINE · ${vm.acpAgentInfo?.name ?? 'ACP'}'
+                            ? 'ONLINE · ${vm.activeWorkSlotCount}/${vm.maxConcurrency} SLOTS'
                             : 'OFFLINE',
                       ),
                     ),
@@ -198,7 +198,9 @@ class _AcpChatViewState extends State<AcpChatView> {
             request: vm.pendingPermission!,
             onPick: vm.answerAcpPermission,
           ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
+        _ExecutionLanesBar(viewModel: vm),
+        const SizedBox(height: 6),
         Expanded(
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(vertical: 6),
@@ -266,8 +268,8 @@ class _AcpChatViewState extends State<AcpChatView> {
                 enabled: vm.acpConnected && !vm.acpBusy,
                 decoration: InputDecoration(
                   hintText: vm.acpConnected
-                      ? 'Chat with AGY ACP — ask anything or request Config / OPS / UI A2UI upgrades...'
-                      : 'Start an ACP session above to chat & drive live A2UI proposals...',
+                      ? 'Message "${vm.activeLane.title}" — other Work Item lanes keep streaming in parallel...'
+                      : 'Start an ACP session above to chat & drive parallel Work Items...',
                 ),
                 onSubmitted: _submit,
               ),
@@ -297,6 +299,81 @@ class _AcpChatViewState extends State<AcpChatView> {
     if (text.isEmpty) return;
     _promptController.clear();
     widget.viewModel.sendAcpPrompt(text);
+  }
+}
+
+class _ExecutionLanesBar extends StatelessWidget {
+  const _ExecutionLanesBar({required this.viewModel});
+
+  final StudioShellViewModel viewModel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SizedBox(
+      height: 40,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: viewModel.lanes.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, idx) {
+                final lane = viewModel.lanes[idx];
+                final selected = lane.laneId == viewModel.activeLaneId;
+                final Widget avatar;
+                if (lane.isBusy) {
+                  avatar = const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  );
+                } else if (lane.status == 'completed') {
+                  avatar = const Icon(
+                    Icons.check_circle_rounded,
+                    size: 14,
+                    color: Color(0xFF10B981),
+                  );
+                } else if (lane.status == 'failed') {
+                  avatar = Icon(
+                    Icons.error_outline_rounded,
+                    size: 14,
+                    color: theme.colorScheme.error,
+                  );
+                } else {
+                  avatar = Icon(
+                    lane.kind == 'work_item'
+                        ? Icons.assignment_outlined
+                        : lane.kind == 'fleet_task'
+                            ? Icons.sensors_rounded
+                            : Icons.chat_bubble_outline_rounded,
+                    size: 14,
+                  );
+                }
+                return InputChip(
+                  avatar: avatar,
+                  label: Text(lane.title),
+                  selected: selected,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => viewModel.selectLane(lane.laneId),
+                  onDeleted: lane.laneId == 'main'
+                      ? null
+                      : () => viewModel.closeLane(lane.laneId),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 8),
+          ActionChip(
+            avatar: const Icon(Icons.add_rounded, size: 16),
+            label: const Text('New Thread'),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => viewModel.createCopilotLane(),
+          ),
+        ],
+      ),
+    );
   }
 }
 

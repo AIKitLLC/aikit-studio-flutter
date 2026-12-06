@@ -154,6 +154,39 @@ class AcpStdioService {
     );
   }
 
+  /// Sets the ACP execution mode (e.g. `auto`, `accept-edits`, `default`).
+  /// Best-effort: ignored if the connected ACP binary does not support modes.
+  Future<void> setMode({
+    required String sessionId,
+    required String modeId,
+  }) async {
+    try {
+      await _sendRequest(
+        'session/set_mode',
+        <String, dynamic>{
+          'sessionId': sessionId,
+          'modeId': modeId,
+        },
+        timeout: const Duration(seconds: 10),
+      );
+    } catch (_) {
+      // Non-fatal on ACP binaries that omit session/set_mode.
+    }
+  }
+
+  /// Releases a multiplexed ACP session on the running binary.
+  Future<void> closeSession(String sessionId) async {
+    try {
+      await _sendRequest(
+        'session/close',
+        <String, dynamic>{'sessionId': sessionId},
+        timeout: const Duration(seconds: 10),
+      );
+    } catch (_) {
+      // Ignore if already closed or unsupported.
+    }
+  }
+
   Future<void> cancelSession(String sessionId) async {
     _writeLine(<String, dynamic>{
       'jsonrpc': '2.0',

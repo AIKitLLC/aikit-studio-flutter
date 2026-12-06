@@ -51,6 +51,8 @@ class _StudioDriveViewState extends State<StudioDriveView> {
       acpConnected: vm.acpConnected,
       continuousDriveOn: vm.continuousDriveEnabled,
       fleetTasksCompleted: vm.fleetTasksCompleted,
+      localActiveSlots: vm.activeWorkSlotCount,
+      maxConcurrency: vm.maxConcurrency,
     );
 
     return Column(
@@ -180,6 +182,38 @@ class _StudioDriveViewState extends State<StudioDriveView> {
                         icon: const Icon(Icons.stop_circle_outlined, size: 18),
                         label: const Text('Stop Fleet Node'),
                       ),
+                    SizedBox(
+                      width: 156,
+                      child: DropdownButtonFormField<int>(
+                        initialValue: vm.maxConcurrency,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Parallel Slots',
+                        ),
+                        items: const <int>[1, 2, 3, 4, 5, 6]
+                            .map(
+                              (n) => DropdownMenuItem<int>(
+                                value: n,
+                                child: Text('$n slots'),
+                              ),
+                            )
+                            .toList(growable: false),
+                        onChanged: (n) {
+                          if (n != null) {
+                            vm.updateAcpSettings(maxConcurrency: n);
+                          }
+                        },
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: (vm.acpConnected && vm.availableWorkSlots > 0)
+                          ? () => vm.driveQueuedWorkItemsParallel()
+                          : null,
+                      icon: const Icon(Icons.bolt_rounded, size: 18),
+                      label: Text(
+                        'Drive Parallel (${vm.availableWorkSlots}/${vm.maxConcurrency})',
+                      ),
+                    ),
                     FilterChip(
                       label: const Text('Continuous Auto-Drive'),
                       selected: vm.continuousDriveEnabled,
@@ -273,8 +307,10 @@ class _StudioDriveViewState extends State<StudioDriveView> {
                     A2uiSurfaceRenderer(
                       surface: StudioDynamicUiBuilder.buildWorkItemDriveSurface(
                         item,
-                        canDrive: vm.acpConnected && !vm.acpBusy,
-                        isDriving: vm.drivingWorkItemId == item.id,
+                        canDrive: vm.acpConnected &&
+                            (vm.availableWorkSlots > 0 ||
+                                vm.drivingWorkItemIds.contains(item.id)),
+                        isDriving: vm.drivingWorkItemIds.contains(item.id),
                       ),
                       onUserAction: vm.handleDriveCardAction,
                     ),
