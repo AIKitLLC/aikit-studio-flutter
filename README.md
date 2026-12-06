@@ -1,48 +1,70 @@
 # AI Kit Studio Flutter
 
-Native cross-platform Flutter client (macOS, Windows, Linux, iOS, Android, Web) for **AI Kit Studio**, uniting four open protocols into one architecture:
+Native cross-platform Flutter client (macOS, Windows, Linux, iOS, Android, Web) for **AI Kit Studio**, uniting **2-way AI Kit Studio ↔ Local `agy acp` orchestration** with four open protocols:
 
-1. **MCP v2 (`/mcp/v2` Streamable HTTP)** — single control & data plane to discover and invoke all 220+ AI Kit Studio operations (`studio_search`, `studio_execute`).
+1. **MCP v2 (`/mcp/v2` Streamable HTTP + OAuth 2.1 PKCE)** — 1-click browser sign-in to discover and invoke all 220+ AI Kit Studio operations (`studio_search`, `studio_execute`), plus automatic injection into local `agy acp` sessions (`session/new` `mcpServers`).
 2. **ACP (`stdio` JSON-RPC 2.0)** — policy-compliant **BYO-Subscription** local execution via official signed binaries (such as Google's `agy acp --stdio`, Claude Code, or Codex) without exporting or spoofing OAuth tokens.
-3. **AGUL (`agul-app/1` & `x-agul-*`)** — deterministic, schema-driven native Flutter forms and result views (`headline`, `metric`, `chart`, `benchmark`, `score-meter`, `actions`, `gate`, `cta`, `items`, `tips`) generated straight from OpenAPI / MCP `inputSchema`.
-4. **A2UI (v0.8 JSONL)** — agent-driven declarative native UI surfaces (`surfaceUpdate`, `dataModelUpdate`, `beginRendering`, `deleteSurface`, `userAction`) for interactive WHY approval cards, Tier B tool approvals, and live agent workflows.
+3. **Studio Fleet Node (`/api/fleet/*`)** — enrolls this Flutter Desktop app as a **Studio Fleet Computer** (`antigravity-acp` bot with `computer.use`, `code.write`, `code.review`, `a2ui.render`) so AI Kit Studio (Web, Schedules, Coordinator, Telegram) can push tasks down and drive local `agy acp` continuously 2-way.
+4. **AGUL (`agul-app/1`) + A2UI (v0.8 JSONL)** — dynamic native Flutter UI engine:
+   - **AGUL** deterministically generates native forms (`AgulSchemaForm`) and telemetry dashboards (`headline`, `metric`, `chart`, `benchmark`, `score-meter`, `actions`, `gate`, `cta`, `items`, `tips`).
+   - **A2UI** renders agent-driven interactive surfaces (`Card`, `Column`, `Row`, `Text`, `Badge`, `Button`, `TextField`, `CheckBox`, `ProgressBar`, `CodeBlock`, `Slider`, `Divider`, `Icon`) both in the **Drive & Fleet** workspace and **inline inside ACP Chat bubbles** (automatically parsing fenced ```` ```a2ui ```` and ```` ```agul ```` blocks and routing `userAction` clicks straight back to `agy acp`).
 
-## Architecture
+## 2-Way Architecture (ADR-016 Compliant)
+
+```text
+                ┌─────────────────────────┐
+                │     AI Kit Studio       │
+                │  (/mcp/v2 + /api/fleet) │
+                └───────▲─────────┬───────┘
+        MCP v2 + OAuth  │         │ Fleet claim/heartbeat/report
+      (Flutter & agy)   │         ▼ (2-way push & continuous drive)
+                ┌───────┴─────────┴───────┐
+                │   Flutter Desktop Host  │
+                │  AGUL + A2UI Native UI  │
+                └────────────┬────────────┘
+                             │ ACP stdio (JSON-RPC 2.0)
+                             ▼
+                ┌─────────────────────────┐
+                │  agy acp --stdio (local)│
+                │  Google AI Pro / Ultra  │
+                └─────────────────────────┘
+```
 
 ```text
 lib/
-├── domain/models/          # Pure Dart models: MCP v2, ACP, AGUL (agul-app/1), A2UI v0.8
+├── domain/models/          # MCP v2, ACP, OAuth 2.1, Fleet, AGUL (agul-app/1), A2UI v0.8
 ├── data/
-│   ├── services/           # McpHttpService (Streamable HTTP + SSE) & AcpStdioService (dart:io stdio)
-│   └── repositories/       # StudioMcpRepository & LocalAcpRepository
+│   ├── services/           # McpHttpService, McpOAuthService, AcpStdioService, FleetNodeService
+│   └── repositories/       # StudioMcpRepository & LocalAcpRepository (with MCP-in-ACP)
 └── ui/
     ├── core/
     │   ├── agul/           # Native Flutter AgulSchemaForm & AgulResultView
-    │   ├── a2ui/           # Native Flutter A2uiSurfaceRenderer
+    │   ├── a2ui/           # A2uiSurfaceRenderer + inline A2UI/AGUL extractor & dynamic builders
     │   └── theme/          # Studio Material 3 theme
-    └── features/studio/    # MVVM ViewModel + 4 live workspaces (ACP, MCP v2, AGUL, A2UI)
+    └── features/studio/    # MVVM ViewModel + 5 live workspaces (Drive, ACP Chat, MCP v2, AGUL, A2UI)
 ```
 
-## Why ACP for Google AI Pro / Ultra Subscriptions?
+## Why ACP + Studio Fleet (Not a Cloud LLM Provider Proxy)?
 
-Per Google's developer policy, third-party apps must not spoof personal OAuth tokens against internal endpoints. Instead, desktop apps are explicitly supported as **ACP clients** launching Google's official signed `agy acp --stdio` binary on the user's machine (or via BYOK `GEMINI_API_KEY` backed by monthly Google Cloud Credits).
+Per Google's developer policy and AI Kit Studio's ADR-016, third-party apps must not spoof personal OAuth tokens or proxy Google AI Pro/Ultra subscriptions as a cloud HTTP LLM provider in `model-gateway`. Instead, desktop apps are explicitly supported as **ACP clients** launching Google's official signed `agy acp --stdio` binary on-device, connected 2-way to AI Kit Studio via **Studio Fleet** (`/api/fleet/*`).
 
 ## Quickstart
 
 ```bash
 flutter pub get
-flutter analyze
+flutter analyze --fatal-infos
 flutter test
 
-# Run on macOS desktop (supports live `agy acp --stdio` + live MCP v2)
+# Run on macOS desktop (supports live `agy acp --stdio` + live MCP v2 + live Fleet Node)
 flutter run -d macos
 ```
 
-### Connecting Live Services
-- **Local ACP tab:** Ensure `agy` is installed (e.g., `~/.local/bin/agy`) and authenticated (`agy acp --login`), pick your workspace directory, and click **Start ACP Session**.
-- **MCP v2 tab:** Click **Sign in with AI Kit Studio** to authenticate via 1-click browser OAuth 2.1 + PKCE (dynamic client registration + localhost loopback callback + `0600` local credential cache with silent refresh). Toggle between `/mcp/v2` and read-only `/mcp/v2/read`, search any of the 220+ Studio operations, and execute them through auto-generated **AGUL** native forms.
-- **AGUL UI tab:** Test deterministic `agul-app/1` specs natively.
-- **A2UI tab:** Interact with live WHY approval & Tier B approval surfaces, or inject raw A2UI v0.8 JSONL streams.
+### Connecting Live Services (5 Workspaces)
+- **Drive (Tab 0 — Mission Control):** Click **Enable Fleet Node** (auto-generates an enroll code via MCP v2 or paste one manually), watch live **AGUL** queue telemetry, click **Drive with AGY ACP (Local)** or **Dispatch via Studio Fleet** on any dynamic **A2UI** Work Item card, or toggle **Continuous Auto-Drive**.
+- **ACP Chat (Tab 1):** Keep **Attach Studio MCP v2** enabled so `agy acp --stdio` automatically receives your authenticated `/mcp/v2` connection. Any fenced ```` ```a2ui ```` or ```` ```agul ```` blocks streamed by the agent render live as interactive native Flutter widgets inside the chat bubble, sending button clicks (`userAction`) right back into the ACP session.
+- **MCP v2 (Tab 2):** Click **Sign in with AI Kit Studio** (1-click browser OAuth 2.1 + PKCE with loopback callback + `0600` local credential cache and silent refresh). Search and execute any of the 220+ Studio operations via auto-generated **AGUL** forms.
+- **AGUL UI (Tab 3):** Test deterministic `agul-app/1` specs natively.
+- **A2UI (Tab 4):** Interact with live WHY approval & Tier B approval surfaces, or inject raw A2UI v0.8 JSONL streams.
 
 ## License
 

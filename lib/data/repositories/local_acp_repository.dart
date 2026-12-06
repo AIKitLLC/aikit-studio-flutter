@@ -1,4 +1,5 @@
 import '../../domain/models/acp_models.dart';
+import '../../domain/models/mcp_models.dart';
 import '../services/acp_stdio_service.dart';
 
 /// Repository managing an on-device ACP agent (`agy acp --stdio` or other
@@ -20,6 +21,23 @@ class LocalAcpRepository {
   Stream<AcpPermissionRequest> get permissionRequests =>
       _service.permissionRequests;
   Stream<String> get stderrLines => _service.stderrLines;
+
+  /// Builds an ACP `session/new` HTTP MCP server descriptor so `agy acp`
+  /// directly inherits the user's authenticated AI Kit Studio `/mcp/v2` access.
+  static Map<String, dynamic> buildStudioMcpServer(McpConnectionConfig config) {
+    return <String, dynamic>{
+      'type': 'http',
+      'name': 'aikit-studio',
+      'url': config.endpointUrl,
+      'headers': <Map<String, String>>[
+        if (config.hasToken)
+          <String, String>{
+            'name': 'Authorization',
+            'value': 'Bearer ${config.bearerToken.trim()}',
+          },
+      ],
+    };
+  }
 
   Future<({AcpAgentInfo agent, AcpSessionInfo session})> connect({
     required String executable,

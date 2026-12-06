@@ -243,6 +243,90 @@ class A2uiSurfaceRenderer extends StatelessWidget {
           }).toList(growable: false),
         );
 
+      case 'ProgressBar':
+        final label = A2uiSurfaceStore.resolveBoundValue(
+              props['label'],
+              surface.dataModel,
+            )?.toString() ??
+            '';
+        final rawVal = A2uiSurfaceStore.resolveBoundValue(
+          props['value'],
+          surface.dataModel,
+        );
+        final progress =
+            rawVal is num ? rawVal.toDouble().clamp(0.0, 1.0) : null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (label.isNotEmpty) ...<Widget>[
+              Text(label, style: theme.textTheme.labelSmall),
+              const SizedBox(height: 6),
+            ],
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(value: progress, minHeight: 8),
+            ),
+          ],
+        );
+
+      case 'CodeBlock':
+        final code = A2uiSurfaceStore.resolveBoundValue(
+              props['code'] ?? props['text'],
+              surface.dataModel,
+            )?.toString() ??
+            '';
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+          ),
+          child: SelectableText(
+            code,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          ),
+        );
+
+      case 'Slider':
+        final label = A2uiSurfaceStore.resolveBoundValue(
+              props['label'],
+              surface.dataModel,
+            )?.toString() ??
+            '';
+        final valBinding = props['value'];
+        final path = valBinding is Map ? valBinding['path']?.toString() : null;
+        final min = (props['min'] as num?)?.toDouble() ?? 0.0;
+        final max = (props['max'] as num?)?.toDouble() ?? 100.0;
+        final raw = A2uiSurfaceStore.resolveBoundValue(
+          valBinding,
+          surface.dataModel,
+        );
+        final current =
+            (raw is num ? raw.toDouble() : min).clamp(min, max).toDouble();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              label.isEmpty
+                  ? current.toStringAsFixed(0)
+                  : '$label: ${current.toStringAsFixed(0)}',
+              style: theme.textTheme.labelMedium,
+            ),
+            Slider(
+              value: current,
+              min: min,
+              max: max,
+              onChanged: (next) {
+                if (path != null && onDataChanged != null) {
+                  onDataChanged!(surface.surfaceId, path, next);
+                }
+              },
+            ),
+          ],
+        );
+
       case 'Divider':
         return const Divider(height: 16);
 

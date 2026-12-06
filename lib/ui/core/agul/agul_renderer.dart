@@ -364,28 +364,56 @@ class AgulResultView extends StatelessWidget {
         );
 
       case 'metric':
+        final valueText = '${bound ?? '—'}';
+        final compactValue = valueText.length > 10;
         return Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    node.label ?? node.bind ?? 'Metric',
-                    style: theme.textTheme.titleSmall,
+            child: compactValue
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        node.label ?? node.bind ?? 'Metric',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        valueText,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: node.primary
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          node.label ?? node.bind ?? 'Metric',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          valueText,
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: node.primary
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                Text(
-                  '${bound ?? '—'}',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: node.primary
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.onSurface,
-                  ),
-                ),
-              ],
-            ),
           ),
         );
 

@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../../../../domain/models/a2ui_models.dart';
 import '../../../../domain/models/acp_models.dart';
+import '../../../core/a2ui/a2ui_block_extractor.dart';
+import '../../../core/a2ui/a2ui_surface_renderer.dart';
+import '../../../core/agul/agul_renderer.dart';
 import '../view_models/studio_shell_view_model.dart';
 
-/// Workspace 1: Native Local ACP Chat (`agy acp --stdio` or any official ACP
-/// binary) for policy-compliant BYO-Subscription execution.
+/// Workspace 1: Native Local ACP Chat (`agy acp --stdio`) with MCP-in-ACP
+/// attachment and inline dynamic A2UI v0.8 & AGUL rendering inside chat turns.
 class AcpChatView extends StatefulWidget {
   const AcpChatView({super.key, required this.viewModel});
 
@@ -60,7 +64,7 @@ class _AcpChatViewState extends State<AcpChatView> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Local ACP Runtime (BYO-Subscription · Google `agy acp`)',
+                        'Local ACP Runtime (`agy acp` + MCP-in-ACP + Inline A2UI/AGUL)',
                         style: theme.textTheme.titleMedium
                             ?.copyWith(fontWeight: FontWeight.w600),
                       ),
@@ -81,7 +85,7 @@ class _AcpChatViewState extends State<AcpChatView> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
                     SizedBox(
-                      width: 220,
+                      width: 180,
                       child: TextField(
                         controller: _binController,
                         decoration: const InputDecoration(
@@ -92,7 +96,7 @@ class _AcpChatViewState extends State<AcpChatView> {
                       ),
                     ),
                     SizedBox(
-                      width: 280,
+                      width: 240,
                       child: TextField(
                         controller: _cwdController,
                         decoration: const InputDecoration(
@@ -101,6 +105,17 @@ class _AcpChatViewState extends State<AcpChatView> {
                         ),
                         onChanged: (v) => vm.updateAcpSettings(workspace: v),
                       ),
+                    ),
+                    FilterChip(
+                      label: Text(
+                        vm.mcpConfig.hasToken
+                            ? 'Attach Studio MCP v2'
+                            : 'Attach Studio MCP v2 (Sign in first)',
+                      ),
+                      selected: vm.attachStudioMcpToAcp,
+                      onSelected: vm.acpConnected
+                          ? null
+                          : (val) => vm.updateAcpSettings(attachStudioMcp: val),
                     ),
                     if (!vm.acpConnected)
                       FilledButton.icon(
@@ -179,12 +194,12 @@ class _AcpChatViewState extends State<AcpChatView> {
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          'Official ACP Client for AI Kit Studio Desktop',
+                          'Official ACP Client + Dynamic Inline A2UI & AGUL',
                           style: theme.textTheme.titleMedium,
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Spawns your locally signed `agy acp --stdio` binary so your Google AI Pro/Ultra subscription runs on-device without exporting or spoofing OAuth tokens.',
+                          'Starts `agy acp --stdio` on-device with your Studio MCP v2 attached. Any ```a2ui``` or ```agul``` block emitted by the agent renders live interactive Flutter widgets inline.',
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
@@ -198,8 +213,10 @@ class _AcpChatViewState extends State<AcpChatView> {
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   itemCount: vm.chatMessages.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) =>
-                      _ChatBubble(message: vm.chatMessages[index]),
+                  itemBuilder: (context, index) => _ChatBubble(
+                    message: vm.chatMessages[index],
+                    onInlineA2uiAction: vm.handleInlineA2uiActionInChat,
+                  ),
                 ),
         ),
         const SizedBox(height: 8),
@@ -211,7 +228,7 @@ class _AcpChatViewState extends State<AcpChatView> {
                 enabled: vm.acpConnected && !vm.acpBusy,
                 decoration: InputDecoration(
                   hintText: vm.acpConnected
-                      ? 'Ask your local ACP agent...'
+                      ? 'Ask AGY ACP (can drive Studio MCP & emit ```a2ui``` / ```agul``` UIs)...'
                       : 'Start an ACP session above to chat locally...',
                 ),
                 onSubmitted: _submit,
@@ -256,14 +273,17 @@ class _PermissionCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Card(
-        color: Theme.of(context).colorScheme.tertiaryContainer.withValues(alpha: 0.35),
+        color: Theme.of(context)
+            .colorScheme
+            .tertiaryContainer
+            .withValues(alpha: 0.35),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                'ACP Permission Request: ${request.title}',
+                'ACP Permission Request (SEC-40): ${request.title}',
                 style: Theme.of(context)
                     .textTheme
                     .titleSmall
@@ -291,9 +311,13 @@ class _PermissionCard extends StatelessWidget {
 }
 
 class _ChatBubble extends StatelessWidget {
-  const _ChatBubble({required this.message});
+  const _ChatBubble({
+    required this.message,
+    required this.onInlineA2uiAction,
+  });
 
   final AcpChatMessage message;
+  final ValueChanged<A2uiUserAction> onInlineA2uiAction;
 
   @override
   Widget build(BuildContext context) {
@@ -309,10 +333,14 @@ class _ChatBubble extends StatelessWidget {
       );
     }
 
+    final extracted = isUser
+        ? ExtractedDynamicUi(prose: message.text)
+        : extractDynamicUiBlocks(message.text);
+
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+        constraints: const BoxConstraints(maxWidth: 780),
         child: Card(
           color: isUser
               ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
@@ -323,7 +351,7 @@ class _ChatBubble extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  isUser ? 'You' : 'ACP Agent',
+                  isUser ? 'You' : 'AGY ACP Agent',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.primary,
                     fontWeight: FontWeight.w600,
@@ -335,19 +363,37 @@ class _ChatBubble extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: message.toolEvents
-                        .map((e) => Chip(
-                              label: Text(e, style: theme.textTheme.labelSmall),
-                              visualDensity: VisualDensity.compact,
-                            ))
+                        .map(
+                          (e) => Chip(
+                            label: Text(e, style: theme.textTheme.labelSmall),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        )
                         .toList(growable: false),
                   ),
                 ],
-                const SizedBox(height: 4),
-                SelectableText(
-                  message.text.isEmpty && message.isStreaming
-                      ? 'Thinking...'
-                      : message.text,
-                ),
+                if (extracted.prose.isNotEmpty || message.isStreaming) ...<Widget>[
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    extracted.prose.isEmpty && message.isStreaming
+                        ? 'Thinking...'
+                        : extracted.prose,
+                  ),
+                ],
+                for (final surface in extracted.a2uiSurfaces) ...<Widget>[
+                  const SizedBox(height: 10),
+                  A2uiSurfaceRenderer(
+                    surface: surface,
+                    onUserAction: onInlineA2uiAction,
+                  ),
+                ],
+                for (final app in extracted.agulApps) ...<Widget>[
+                  const SizedBox(height: 10),
+                  AgulResultView(
+                    nodes: app.spec.resultView,
+                    data: app.data,
+                  ),
+                ],
               ],
             ),
           ),

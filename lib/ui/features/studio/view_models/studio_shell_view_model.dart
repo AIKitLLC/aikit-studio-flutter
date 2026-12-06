@@ -5,9 +5,11 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../data/repositories/local_acp_repository.dart';
 import '../../../../data/repositories/studio_mcp_repository.dart';
+import '../../../../data/services/fleet_node_service.dart';
 import '../../../../domain/models/a2ui_models.dart';
 import '../../../../domain/models/acp_models.dart';
 import '../../../../domain/models/agul_models.dart';
+import '../../../../domain/models/fleet_models.dart';
 import '../../../../domain/models/mcp_models.dart';
 
 /// Unified MVVM ViewModel for AI Kit Studio Flutter.
@@ -20,17 +22,22 @@ class StudioShellViewModel extends ChangeNotifier {
   StudioShellViewModel({
     required StudioMcpRepository mcpRepository,
     required LocalAcpRepository acpRepository,
+    FleetNodeService? fleetService,
   })  : _mcp = mcpRepository,
-        _acp = acpRepository {
+        _acp = acpRepository,
+        _fleet = fleetService ?? FleetNodeService() {
     _seedInitialDemoState();
     _listenToAcp();
   }
 
   final StudioMcpRepository _mcp;
   final LocalAcpRepository _acp;
+  final FleetNodeService _fleet;
 
   StreamSubscription<AcpSessionUpdate>? _acpUpdateSub;
   StreamSubscription<AcpPermissionRequest>? _acpPermSub;
+  Timer? _fleetHeartbeatTimer;
+  bool _fleetClaimLoopActive = false;
 
   int _selectedTab = 0;
   int get selectedTab => _selectedTab;
@@ -264,6 +271,8 @@ class StudioShellViewModel extends ChangeNotifier {
   String get acpExecutable => _acpExecutable;
   String _acpWorkspace = '.';
   String get acpWorkspace => _acpWorkspace;
+  bool _attachStudioMcpToAcp = true;
+  bool get attachStudioMcpToAcp => _attachStudioMcpToAcp;
 
   bool _acpBusy = false;
   bool get acpBusy => _acpBusy;
@@ -281,9 +290,14 @@ class StudioShellViewModel extends ChangeNotifier {
   AcpPermissionRequest? _pendingPermission;
   AcpPermissionRequest? get pendingPermission => _pendingPermission;
 
-  void updateAcpSettings({String? executable, String? workspace}) {
+  void updateAcpSettings({
+    String? executable,
+    String? workspace,
+    bool? attachStudioMcp,
+  }) {
     if (executable != null) _acpExecutable = executable;
     if (workspace != null) _acpWorkspace = workspace;
+    if (attachStudioMcp != null) _attachStudioMcpToAcp = attachStudioMcp;
     notifyListeners();
   }
 
@@ -292,16 +306,22 @@ class StudioShellViewModel extends ChangeNotifier {
     _acpError = null;
     notifyListeners();
     try {
+      final mcpServers = <Map<String, dynamic>>[
+        if (_attachStudioMcpToAcp && _mcpConfig.hasToken)
+          LocalAcpRepository.buildStudioMcpServer(_mcpConfig),
+      ];
       final result = await _acp.connect(
         executable: _acpExecutable,
         workspacePath: _acpWorkspace,
+        mcpServers: mcpServers,
       );
+      final mcpBadge = mcpServers.isNotEmpty ? ' • Studio MCP v2 attached' : '';
       _chatMessages.add(
         AcpChatMessage(
           id: 'sys-${DateTime.now().microsecondsSinceEpoch}',
           role: 'system',
           text:
-              'Connected to ${result.agent.name} v${result.agent.version} (ACP v${result.agent.protocolVersion}) • Session ${result.session.sessionId.substring(0, result.session.sessionId.length.clamp(0, 8))} • ${result.session.availableModels.length} models available.',
+              'Connected to ${result.agent.name} v${result.agent.version} (ACP v${result.agent.protocolVersion}) • Session ${result.session.sessionId.substring(0, result.session.sessionId.length.clamp(0, 8))} • ${result.session.availableModels.length} models$mcpBadge.',
         ),
       );
     } catch (e) {
@@ -310,6 +330,419 @@ class StudioShellViewModel extends ChangeNotifier {
       _acpBusy = false;
       notifyListeners();
     }
+  }
+
+  /// Closes the inline Agent ↔ A2UI ↔ User loop by forwarding an interactive
+  /// A2UI button's `userAction` JSON envelope back into the active ACP session.
+  Future<void> handleInlineA2uiActionInChat(A2uiUserAction action) async {
+    handleA2uiUserAction(action);
+    if (!acpConnected || _acpBusy) return;
+    final payload = jsonEncode(action.toEnvelopeJson());
+    await sendAcpPrompt(
+      'User triggered A2UI userAction:\n```json\n$payload\n```\nContinue driving the task based on this decision.',
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2b. Studio Drive & 2-Way Fleet Node state
+  // ---------------------------------------------------------------------------
+  String _fleetOrgId = '';
+  String get fleetOrgId => _fleetOrgId;
+  String _fleetComputerName = 'AI Kit Studio Flutter Desktop';
+  String get fleetComputerName => _fleetComputerName;
+
+  FleetCredential? _fleetCredential;
+  FleetCredential? get fleetCredential => _fleetCredential;
+  bool get fleetSupported => _fleet.isSupported;
+  bool get fleetOnline => _fleetCredential != null && _fleetClaimLoopActive;
+
+  bool _fleetBusy = false;
+  bool get fleetBusy => _fleetBusy;
+  String? _fleetError;
+  String? get fleetError => _fleetError;
+
+  bool _continuousDriveEnabled = false;
+  bool get continuousDriveEnabled => _continuousDriveEnabled;
+
+  String? _drivingWorkItemId;
+  String? get drivingWorkItemId => _drivingWorkItemId;
+
+  int _fleetTasksCompleted = 0;
+  int get fleetTasksCompleted => _fleetTasksCompleted;
+
+  final List<FleetTask> _fleetTasks = <FleetTask>[];
+  List<FleetTask> get fleetTasks => List<FleetTask>.unmodifiable(_fleetTasks);
+
+  List<StudioWorkItemSummary> _workItems = _sampleWorkItems();
+  List<StudioWorkItemSummary> get workItems =>
+      List<StudioWorkItemSummary>.unmodifiable(_workItems);
+
+  void updateFleetSettings({String? organizationId, String? computerName}) {
+    if (organizationId != null) _fleetOrgId = organizationId.trim();
+    if (computerName != null) _fleetComputerName = computerName.trim();
+    notifyListeners();
+  }
+
+  Future<void> refreshWorkItems() async {
+    if (!_mcp.isConnected) {
+      _workItems = _sampleWorkItems();
+      notifyListeners();
+      return;
+    }
+    _mcpBusy = true;
+    _mcpError = null;
+    notifyListeners();
+    try {
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'get_work_items',
+        arguments: const <String, dynamic>{
+          'query': <String, dynamic>{'limit': 20},
+        },
+      );
+      final parsed = res.parsedJson;
+      List<dynamic> rawItems = const <dynamic>[];
+      if (parsed is Map) {
+        final data = parsed['data'] ?? parsed;
+        if (data is List) {
+          rawItems = data;
+        } else if (data is Map) {
+          final inner = data['items'] ?? data['workItems'] ?? data['data'];
+          if (inner is List) rawItems = inner;
+        }
+      }
+      _workItems = rawItems
+          .whereType<Map>()
+          .map(
+            (e) => StudioWorkItemSummary.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false);
+    } catch (e) {
+      _mcpError = e.toString();
+    } finally {
+      _mcpBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Enables 2-way Studio → Flutter Desktop Fleet mode. If no saved Fleet
+  /// credential exists yet, mints a one-time enroll code via Studio MCP v2 (or
+  /// uses [manualEnrollCode]), enrolls this desktop, and starts heartbeat + claim.
+  Future<void> enableFleetNode({String? manualEnrollCode}) async {
+    _fleetBusy = true;
+    _fleetError = null;
+    notifyListeners();
+    try {
+      final studioOrigin = _originOf(_mcpConfig.endpointUrl);
+      var cred = await _fleet.loadSavedCredential(studioOrigin);
+      if (cred == null) {
+        var code = manualEnrollCode?.trim() ?? '';
+        if (code.isEmpty) {
+          if (!_mcp.isConnected || _fleetOrgId.isEmpty) {
+            throw StateError(
+              'Sign in to MCP v2 and provide an Organization ID (or paste a one-time Fleet enrollment code).',
+            );
+          }
+          final enrollRes = await _mcp.executeOperation(
+            config: _mcpConfig,
+            toolName: 'post_fleet_organizations_organizationid_enrollments',
+            arguments: <String, dynamic>{
+              'organizationId': _fleetOrgId,
+              'body': const <String, dynamic>{'kind': 'computer'},
+            },
+          );
+          final parsed = enrollRes.parsedJson;
+          if (parsed is Map) {
+            code = (parsed['code'] ??
+                    (parsed['data'] is Map ? parsed['data']['code'] : null) ??
+                    '')
+                .toString();
+          }
+          if (code.isEmpty) {
+            throw StateError(
+              'Studio did not return an enrollment code: ${enrollRes.rawText}',
+            );
+          }
+        }
+        cred = await _fleet.enroll(
+          studioUrl: studioOrigin,
+          code: code,
+          computerName: _fleetComputerName,
+          organizationId: _fleetOrgId.isEmpty ? null : _fleetOrgId,
+        );
+      } else {
+        final manifest =
+            _fleet.buildManifest(computerName: _fleetComputerName);
+        await _fleet.syncManifest(cred, manifest);
+      }
+      _fleetCredential = cred;
+      _startFleetLoops(cred);
+    } catch (e) {
+      _fleetError = e.toString();
+    } finally {
+      _fleetBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void disableFleetNode() {
+    _fleetClaimLoopActive = false;
+    _fleetHeartbeatTimer?.cancel();
+    _fleetHeartbeatTimer = null;
+    _continuousDriveEnabled = false;
+    notifyListeners();
+  }
+
+  void toggleContinuousDrive(bool enabled) {
+    _continuousDriveEnabled = enabled;
+    notifyListeners();
+    if (enabled && acpConnected && !_acpBusy) {
+      unawaited(_driveNextQueuedWorkItemIfIdle());
+    }
+  }
+
+  /// Handles A2UI button events emitted by dynamic Work Item Drive cards.
+  Future<void> handleDriveCardAction(A2uiUserAction action) async {
+    handleA2uiUserAction(action);
+    final workItemId = action.context['workItemId']?.toString() ?? '';
+    if (workItemId.isEmpty) return;
+
+    if (action.name == 'drive_work_item_acp') {
+      await driveWorkItemWithAcp(workItemId);
+    } else if (action.name == 'dispatch_fleet_task') {
+      await dispatchWorkItemToFleet(workItemId);
+    }
+  }
+
+  /// Drives a Studio Work Item locally through `agy acp` (with Studio MCP v2
+  /// attached), instructing the agent to emit inline ```a2ui``` approval cards
+  /// whenever human decisions are needed.
+  Future<void> driveWorkItemWithAcp(String workItemId) async {
+    final item = _workItems.where((w) => w.id == workItemId).firstOrNull;
+    if (item == null) return;
+
+    if (!acpConnected) {
+      _fleetError = 'Start your local AGY ACP session first (ACP Chat tab).';
+      notifyListeners();
+      return;
+    }
+
+    _drivingWorkItemId = workItemId;
+    _fleetError = null;
+    _selectedTab = 1; // Switch to ACP Chat so user sees live stream + A2UI cards
+    notifyListeners();
+
+    final drivePrompt = '''
+Drive AI Kit Studio Work Item `${item.id}` locally:
+- Title: ${item.title}
+- State: ${item.state} | Severity: ${item.severity}
+- GitHub: ${item.githubUrl ?? 'none'}
+- Brief: ${item.summary}
+
+Instructions:
+1) Use local workspace tools and attached `aikit-studio` MCP v2 tools as needed.
+2) If you need a user decision or Tier B approval, emit an interactive A2UI v0.8 JSONL card inside a ```a2ui``` fenced code block (with surfaceUpdate, dataModelUpdate, beginRendering).
+3) Summarize progress, files touched, verification results, and clear next action.
+''';
+
+    try {
+      await sendAcpPrompt(drivePrompt);
+    } finally {
+      _drivingWorkItemId = null;
+      notifyListeners();
+      if (_continuousDriveEnabled) {
+        unawaited(_driveNextQueuedWorkItemIfIdle());
+      }
+    }
+  }
+
+  /// Dispatches a Work Item through Studio's Fleet Router (`post_fleet_..._tasks`)
+  /// targeting `antigravity-acp`, proving full 2-way Studio -> Fleet -> Flutter drive.
+  Future<void> dispatchWorkItemToFleet(String workItemId) async {
+    final item = _workItems.where((w) => w.id == workItemId).firstOrNull;
+    if (item == null) return;
+    if (!_mcp.isConnected || _fleetOrgId.isEmpty) {
+      _fleetError =
+          'Connect to Studio MCP v2 and enter your Organization ID to dispatch via Studio Fleet.';
+      notifyListeners();
+      return;
+    }
+
+    _fleetBusy = true;
+    _fleetError = null;
+    notifyListeners();
+    try {
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'post_fleet_organizations_organizationid_tasks',
+        arguments: <String, dynamic>{
+          'organizationId': _fleetOrgId,
+          'body': <String, dynamic>{
+            'capability': 'computer.use',
+            'botKey': FleetNodeService.botKey,
+            'arguments': <String, dynamic>{
+              'prompt':
+                  'Work Item ${item.id}: ${item.title}\n${item.summary}\n${item.githubUrl ?? ''}',
+            },
+          },
+        },
+      );
+      _lastMcpOutput = res.rawText;
+    } catch (e) {
+      _fleetError = e.toString();
+    } finally {
+      _fleetBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void _startFleetLoops(FleetCredential cred) {
+    _fleetClaimLoopActive = true;
+    final manifest = _fleet.buildManifest(computerName: _fleetComputerName);
+    final hash = _fleet.hashManifest(manifest);
+
+    _fleetHeartbeatTimer?.cancel();
+    _fleetHeartbeatTimer = Timer.periodic(
+      const Duration(seconds: 25),
+      (_) async {
+        try {
+          final stale = await _fleet.heartbeat(
+            cred: cred,
+            manifestHash: hash,
+            activeTaskCount: _acpBusy ? 1 : 0,
+            botStatus: _acpBusy ? 'working' : 'idle',
+          );
+          if (stale) {
+            await _fleet.syncManifest(cred, manifest);
+          }
+        } catch (e) {
+          _fleetError = 'Heartbeat error: $e';
+          notifyListeners();
+        }
+      },
+    );
+
+    unawaited(_runFleetClaimLoop(cred));
+  }
+
+  Future<void> _runFleetClaimLoop(FleetCredential cred) async {
+    while (_fleetClaimLoopActive) {
+      try {
+        if (_acpBusy || !acpConnected) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        final claimed = await _fleet.claimTasks(cred: cred, maxTasks: 1, waitMs: 8000);
+        for (final task in claimed) {
+          await _executeClaimedFleetTask(cred, task);
+        }
+      } catch (e) {
+        if (!_fleetClaimLoopActive) break;
+        _fleetError = 'Fleet poll: $e';
+        notifyListeners();
+        await Future<void>.delayed(const Duration(seconds: 4));
+      }
+    }
+  }
+
+  Future<void> _executeClaimedFleetTask(
+    FleetCredential cred,
+    FleetTask task,
+  ) async {
+    _fleetTasks.insert(0, task);
+    notifyListeners();
+    try {
+      await _fleet.postTaskMessage(
+        cred: cred,
+        taskId: task.taskId,
+        kind: 'progress',
+        text: '[antigravity-acp] Driving task via Flutter Desktop ACP...',
+      );
+      final beforeCount = _chatMessages.length;
+      await sendAcpPrompt(task.promptText);
+      final reply = _chatMessages.length > beforeCount
+          ? _chatMessages.last.text
+          : 'Completed via AGY ACP.';
+      await _fleet.postTaskMessage(
+        cred: cred,
+        taskId: task.taskId,
+        kind: 'artifact',
+        text: reply,
+      );
+      await _fleet.reportTask(
+        cred: cred,
+        taskId: task.taskId,
+        success: true,
+        outputText: reply,
+      );
+      _fleetTasksCompleted += 1;
+      _updateFleetTask(task.taskId, status: 'completed', output: reply);
+    } catch (e) {
+      await _fleet.reportTask(
+        cred: cred,
+        taskId: task.taskId,
+        success: false,
+        outputText: e.toString(),
+        errorCode: 'execution_failed',
+      );
+      _updateFleetTask(task.taskId, status: 'failed', output: e.toString());
+    }
+  }
+
+  void _updateFleetTask(String taskId, {required String status, String? output}) {
+    final idx = _fleetTasks.indexWhere((t) => t.taskId == taskId);
+    if (idx >= 0) {
+      _fleetTasks[idx] = _fleetTasks[idx].copyWith(status: status, output: output);
+      notifyListeners();
+    }
+  }
+
+  Future<void> _driveNextQueuedWorkItemIfIdle() async {
+    if (!_continuousDriveEnabled || !acpConnected || _acpBusy || _pendingPermission != null) {
+      return;
+    }
+    final next = _workItems.where((w) => w.state == 'stopped').firstOrNull;
+    if (next == null) return;
+    await driveWorkItemWithAcp(next.id);
+  }
+
+  static String _originOf(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.hasScheme) {
+      return '${uri.scheme}://${uri.authority}';
+    }
+    return 'https://studio-api.ai-kit.net';
+  }
+
+  static List<StudioWorkItemSummary> _sampleWorkItems() {
+    return const <StudioWorkItemSummary>[
+      StudioWorkItemSummary(
+        id: 'ecfa9efe-a38e-46ac-807a-1a9fc9467841',
+        title: '[self-learn] Tighten review sweep brief & outcome verdict',
+        state: 'stopped',
+        severity: 'S1',
+        summary:
+            'Auto-generated by Retro Schedule #8: enforce pulls_number_files first and structured APPROVE/BLOCK outcome.',
+      ),
+      StudioWorkItemSummary(
+        id: 'b0a302e6-b3f1-4971-a3e7-127d8559f298',
+        title: '[review] #7682 Bound schedule turn tool results in DO memory',
+        state: 'stopped',
+        severity: 'S1',
+        summary:
+            'Verify DO 128 MB memory cap guard and emit APPROVE/BLOCK verdict.',
+        githubUrl: 'https://github.com/AIKitLLC/lumilink-be/pull/7682',
+      ),
+      StudioWorkItemSummary(
+        id: 'cfdbbb58-02ce-4fe2-a2c8-8150b2218911',
+        title: '#7693 ARCADE drift job fails on self-hosted macOS runner',
+        state: 'needs_input',
+        severity: 'S2',
+        summary:
+            'Plan ready: pin analyze job to ubuntu-latest and assert runs-on in arch test.',
+        githubUrl: 'https://github.com/AIKitLLC/lumilink-be/issues/7693',
+      ),
+    ];
   }
 
   Future<void> disconnectAcp() async {
@@ -952,6 +1385,8 @@ class StudioShellViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _fleetClaimLoopActive = false;
+    _fleetHeartbeatTimer?.cancel();
     _acpUpdateSub?.cancel();
     _acpPermSub?.cancel();
     _acp.disconnect();
