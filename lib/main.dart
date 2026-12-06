@@ -17,9 +17,11 @@ class AiKitStudioApp extends StatefulWidget {
   const AiKitStudioApp({
     super.key,
     this.viewModel,
+    this.autoRestoreMcp = true,
   });
 
   final StudioShellViewModel? viewModel;
+  final bool autoRestoreMcp;
 
   @override
   State<AiKitStudioApp> createState() => _AiKitStudioAppState();
@@ -41,6 +43,9 @@ class _AiKitStudioAppState extends State<AiKitStudioApp> {
         acpRepository: LocalAcpRepository(service: AcpStdioService()),
       );
       _ownsVm = true;
+      if (widget.autoRestoreMcp) {
+        _vm.restoreSavedMcpSession();
+      }
     }
   }
 

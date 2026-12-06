@@ -1,20 +1,64 @@
 import '../../domain/models/mcp_models.dart';
+import '../../domain/models/oauth_models.dart';
 import '../services/mcp_http_service.dart';
+import '../services/mcp_oauth_service.dart';
 
-/// Repository for AI Kit Studio's directory-first `/mcp/v2` protocol.
+/// Repository for AI Kit Studio's directory-first `/mcp/v2` protocol,
+/// including 1-click OAuth 2.1 + PKCE browser sign-in and token refresh.
 class StudioMcpRepository {
-  StudioMcpRepository({required McpHttpService service}) : _service = service;
+  StudioMcpRepository({
+    required McpHttpService service,
+    McpOAuthService? oauthService,
+  })  : _service = service,
+        _oauth = oauthService ?? McpOAuthService();
 
   final McpHttpService _service;
+  final McpOAuthService _oauth;
 
   bool _connected = false;
   bool get isConnected => _connected;
+  bool get supportsBrowserLogin => _oauth.supportsBrowserLogin;
   String? get sessionId => _service.sessionId;
 
   Future<Map<String, dynamic>> connect(McpConnectionConfig config) async {
     final res = await _service.initialize(config);
     _connected = true;
     return res;
+  }
+
+  /// Launches the system browser for OAuth 2.1 + PKCE sign-in, saves the
+  /// resulting credentials (`0600`), and returns the authenticated config.
+  Future<({McpConnectionConfig config, Map<String, dynamic> serverInfo})>
+      signInWithBrowser(McpConnectionConfig baseConfig) async {
+    final creds = await _oauth.signInWithBrowser(baseConfig.endpointUrl);
+    final authedConfig = baseConfig.copyWith(bearerToken: creds.accessToken);
+    final info = await connect(authedConfig);
+    return (config: authedConfig, serverInfo: info);
+  }
+
+  Future<void> cancelBrowserSignIn() => _oauth.cancelPendingSignIn();
+
+  /// Restores previously saved OAuth credentials for [baseConfig.endpointUrl],
+  /// silently refreshing the access token if needed, then connects to MCP v2.
+  Future<({McpConnectionConfig config, Map<String, dynamic> serverInfo})?>
+      restoreSavedSession(McpConnectionConfig baseConfig) async {
+    final saved = await _oauth.loadSavedCredentials(baseConfig.endpointUrl);
+    if (saved == null) return null;
+
+    OAuthCredentials active = saved;
+    if (saved.isExpired) {
+      if (!saved.canRefresh) return null;
+      active = await _oauth.refreshCredentials(saved);
+    }
+
+    final authedConfig = baseConfig.copyWith(bearerToken: active.accessToken);
+    final info = await connect(authedConfig);
+    return (config: authedConfig, serverInfo: info);
+  }
+
+  Future<void> signOut() async {
+    disconnect();
+    await _oauth.clearSavedCredentials();
   }
 
   void disconnect() {
@@ -73,7 +117,7 @@ class StudioMcpRepository {
   }
 
   /// Built-in Studio MCP v2 sample operations so users can test AGUL form
-  /// generation offline before connecting a Bearer token.
+  /// generation offline before signing in.
   static List<McpToolDescriptor> sampleOperations() {
     return const <McpToolDescriptor>[
       McpToolDescriptor(

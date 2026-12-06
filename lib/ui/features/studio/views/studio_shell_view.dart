@@ -47,7 +47,7 @@ class StudioShellView extends StatelessWidget {
                 child: Wrap(
                   spacing: 8,
                   children: <Widget>[
-                    Chip(
+                    ActionChip(
                       avatar: Icon(
                         Icons.circle,
                         size: 10,
@@ -57,8 +57,9 @@ class StudioShellView extends StatelessWidget {
                       ),
                       label: const Text('ACP'),
                       visualDensity: VisualDensity.compact,
+                      onPressed: () => viewModel.selectTab(0),
                     ),
-                    Chip(
+                    ActionChip(
                       avatar: Icon(
                         Icons.circle,
                         size: 10,
@@ -66,8 +67,11 @@ class StudioShellView extends StatelessWidget {
                             ? const Color(0xFF10B981)
                             : Colors.grey,
                       ),
-                      label: const Text('MCP v2'),
+                      label: Text(
+                        viewModel.mcpConnected ? 'MCP v2' : 'Sign in MCP',
+                      ),
                       visualDensity: VisualDensity.compact,
+                      onPressed: () => viewModel.selectTab(1),
                     ),
                   ],
                 ),

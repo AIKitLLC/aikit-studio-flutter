@@ -1,0 +1,2 @@
+export 'mcp_oauth_service_stub.dart'
+    if (dart.library.io) 'mcp_oauth_service_io.dart';

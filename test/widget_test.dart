@@ -9,7 +9,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    await tester.pumpWidget(const AiKitStudioApp());
+    await tester.pumpWidget(const AiKitStudioApp(autoRestoreMcp: false));
     await tester.pumpAndSettle();
 
     // Tab 0: ACP Chat
@@ -19,6 +19,7 @@ void main() {
     // Tab 1: MCP v2 Explorer
     await tester.tap(find.text('MCP v2').first);
     await tester.pumpAndSettle();
+    expect(find.text('Sign in with AI Kit Studio'), findsOneWidget);
     expect(find.text('get_work_items'), findsWidgets);
 
     // Tab 2: AGUL Renderer

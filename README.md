@@ -40,7 +40,7 @@ flutter run -d macos
 
 ### Connecting Live Services
 - **Local ACP tab:** Ensure `agy` is installed (e.g., `~/.local/bin/agy`) and authenticated (`agy acp --login`), pick your workspace directory, and click **Start ACP Session**.
-- **MCP v2 tab:** Point to `https://studio-api.ai-kit.net/mcp/v2`, enter your Studio OAuth/Bearer token, click **Connect MCP v2**, search any Studio operation, and execute it through its auto-generated **AGUL** native form.
+- **MCP v2 tab:** Click **Sign in with AI Kit Studio** to authenticate via 1-click browser OAuth 2.1 + PKCE (dynamic client registration + localhost loopback callback + `0600` local credential cache with silent refresh). Toggle between `/mcp/v2` and read-only `/mcp/v2/read`, search any of the 220+ Studio operations, and execute them through auto-generated **AGUL** native forms.
 - **AGUL UI tab:** Test deterministic `agul-app/1` specs natively.
 - **A2UI tab:** Interact with live WHY approval & Tier B approval surfaces, or inject raw A2UI v0.8 JSONL streams.
 

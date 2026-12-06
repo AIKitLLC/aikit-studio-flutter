@@ -50,9 +50,13 @@ class StudioShellViewModel extends ChangeNotifier {
   McpConnectionConfig get mcpConfig => _mcpConfig;
 
   bool get mcpConnected => _mcp.isConnected;
+  bool get mcpSupportsBrowserLogin => _mcp.supportsBrowserLogin;
   String? get mcpSessionId => _mcp.sessionId;
   bool _mcpBusy = false;
   bool get mcpBusy => _mcpBusy;
+  bool _mcpSigningIn = false;
+  bool get mcpSigningIn => _mcpSigningIn;
+  bool get mcpReadOnlySurface => _mcpConfig.endpointUrl.endsWith('/mcp/v2/read');
   String? _mcpError;
   String? get mcpError => _mcpError;
 
@@ -64,7 +68,7 @@ class StudioShellViewModel extends ChangeNotifier {
       _selectedTool ?? (_mcpTools.isNotEmpty ? _mcpTools.first : null);
 
   String _lastMcpOutput =
-      'Offline sample catalog loaded. Paste a Studio MCP Bearer token and click Connect to query https://studio-api.ai-kit.net/mcp/v2 live.';
+      'Offline sample catalog loaded. Click "Sign in with AI Kit Studio" to authenticate via browser OAuth 2.1 PKCE and load all 220+ live Studio operations.';
   String get lastMcpOutput => _lastMcpOutput;
 
   void updateMcpConfig({String? endpointUrl, String? bearerToken}) {
@@ -73,6 +77,60 @@ class StudioShellViewModel extends ChangeNotifier {
       bearerToken: bearerToken,
     );
     notifyListeners();
+  }
+
+  /// Switches between `/mcp/v2` (read-write) and `/mcp/v2/read` (read-only).
+  void setMcpReadOnlySurface(bool readOnly) {
+    final uri = Uri.tryParse(_mcpConfig.endpointUrl);
+    final origin = uri != null && uri.hasScheme
+        ? '${uri.scheme}://${uri.authority}'
+        : 'https://studio-api.ai-kit.net';
+    final nextUrl = readOnly ? '$origin/mcp/v2/read' : '$origin/mcp/v2';
+    _mcpConfig = _mcpConfig.copyWith(endpointUrl: nextUrl);
+    notifyListeners();
+  }
+
+  /// Opens the system browser for 1-click OAuth 2.1 + PKCE sign-in and
+  /// immediately connects to Studio MCP v2.
+  Future<void> signInMcpWithBrowser() async {
+    _mcpSigningIn = true;
+    _mcpBusy = true;
+    _mcpError = null;
+    notifyListeners();
+    try {
+      final result = await _mcp.signInWithBrowser(_mcpConfig);
+      _mcpConfig = result.config;
+      _lastMcpOutput =
+          const JsonEncoder.withIndent('  ').convert(result.serverInfo);
+      await searchMcpTools(query: '');
+    } catch (e) {
+      _mcpError = e.toString();
+    } finally {
+      _mcpSigningIn = false;
+      _mcpBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancelMcpBrowserSignIn() async {
+    await _mcp.cancelBrowserSignIn();
+    _mcpSigningIn = false;
+    _mcpBusy = false;
+    notifyListeners();
+  }
+
+  /// Silently restores saved OAuth credentials (and refreshes if needed) on launch.
+  Future<void> restoreSavedMcpSession() async {
+    try {
+      final restored = await _mcp.restoreSavedSession(_mcpConfig);
+      if (restored == null) return;
+      _mcpConfig = restored.config;
+      _lastMcpOutput =
+          const JsonEncoder.withIndent('  ').convert(restored.serverInfo);
+      await searchMcpTools(query: '');
+    } catch (_) {
+      // Leave offline preview ready without alarming the user on stale cache.
+    }
   }
 
   Future<void> connectMcp() async {
@@ -89,6 +147,16 @@ class StudioShellViewModel extends ChangeNotifier {
       _mcpBusy = false;
       notifyListeners();
     }
+  }
+
+  Future<void> signOutMcp() async {
+    await _mcp.signOut();
+    _mcpConfig = _mcpConfig.copyWith(bearerToken: '');
+    _mcpError = null;
+    _mcpTools = StudioMcpRepository.sampleOperations();
+    _selectedTool = _mcpTools.first;
+    _lastMcpOutput = 'Signed out and cleared saved OAuth credentials.';
+    notifyListeners();
   }
 
   void disconnectMcp() {
