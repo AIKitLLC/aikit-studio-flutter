@@ -76,8 +76,8 @@ class _AcpChatViewState extends State<AcpChatView> {
                     Chip(
                       label: Text(
                         vm.acpConnected
-                            ? 'ONLINE · ${vm.activeWorkSlotCount}/${vm.maxConcurrency} SLOTS'
-                            : 'OFFLINE',
+                            ? 'ONLINE · ${vm.activeWorkSlotCount}/${vm.maxConcurrency} SLOTS · ${vm.totalAcpPromptsSent} TURNS'
+                            : 'OFFLINE · ${vm.serverWorkflowCallsCount} SERVER OPS',
                       ),
                     ),
                   ],

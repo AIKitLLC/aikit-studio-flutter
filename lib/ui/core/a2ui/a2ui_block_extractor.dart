@@ -99,6 +99,11 @@ class StudioDynamicUiBuilder {
     required int fleetTasksCompleted,
     int localActiveSlots = 0,
     int maxConcurrency = 3,
+    int autoRunsLastHour = 0,
+    int maxAutoRunsPerHour = 6,
+    int localAcpTurns = 0,
+    int serverWorkflowCalls = 0,
+    String autoDriveMode = 'server_first',
   }) {
     final working = workItems.where((w) => w.state == 'working').length;
     final needsInput = workItems.where((w) => w.state == 'needs_input').length;
@@ -144,6 +149,11 @@ class StudioDynamicUiBuilder {
             'label': 'Fleet Tasks Driven via AGY ACP',
           },
           {
+            'widget': 'metric',
+            'bind': '/usageGuard',
+            'label': 'Usage Guard (Server-First Workflow)',
+          },
+          {
             'widget': 'chart',
             'bind': '/queueChart',
             'label': 'Live Work Item Queue Distribution',
@@ -162,6 +172,8 @@ class StudioDynamicUiBuilder {
       'slots':
           '$localActiveSlots / $maxConcurrency local ACP · $working Studio working · $stopped queued',
       'fleetCompleted': '$fleetTasksCompleted completed',
+      'usageGuard':
+          'Auto $autoRunsLastHour/$maxAutoRunsPerHour hr ($autoDriveMode) · $serverWorkflowCalls server ops · $localAcpTurns local turns',
       'queueChart': <Map<String, dynamic>>[
         {'label': 'Working', 'value': working},
         {'label': 'Input', 'value': needsInput},
@@ -174,11 +186,15 @@ class StudioDynamicUiBuilder {
   }
 
   /// Dynamically constructs an A2UI v0.8 interactive action card for one
-  /// Studio Work Item so users (or auto-drive) can drive it via local `agy acp`.
+  /// Studio Work Item that reuses the **native Studio server workflow** first
+  /// (`start` / `answer` / `resolve` / `inspect` at 0 local tokens), with
+  /// optional local `agy acp` execution and Fleet dispatch.
   static A2uiSurfaceState buildWorkItemDriveSurface(
     StudioWorkItemSummary item, {
     required bool canDrive,
     required bool isDriving,
+    bool mcpConnected = false,
+    bool onCooldown = false,
   }) {
     final store = A2uiSurfaceStore();
     final surfaceId = 'work-item-${item.id}';
@@ -189,6 +205,25 @@ class StudioDynamicUiBuilder {
             : item.state == 'needs_input'
                 ? 'danger'
                 : 'info';
+
+    final isNeedsInput = item.state == 'needs_input';
+    final isReadyToReview = item.state == 'ready_to_review';
+    final isStopped = item.state == 'stopped';
+
+    final serverActionName = isNeedsInput
+        ? 'answer_work_item_server'
+        : isReadyToReview
+            ? 'resolve_work_item_server'
+            : isStopped
+                ? 'start_work_item_server'
+                : 'inspect_work_item_thread';
+    final serverActionLabel = isNeedsInput
+        ? 'Answer on Server'
+        : isReadyToReview
+            ? 'Resolve on Server'
+            : isStopped
+                ? (onCooldown ? 'Start on Server (Cooldown)' : 'Start on Server')
+                : 'Inspect Thread';
 
     store.applyMessage(<String, dynamic>{
       'surfaceUpdate': <String, dynamic>{
@@ -209,6 +244,7 @@ class StudioDynamicUiBuilder {
                   'explicitList': <String>[
                     'head',
                     'summary',
+                    if (isNeedsInput) 'answer-input',
                     if (isDriving) 'prog',
                     'actions',
                   ],
@@ -265,6 +301,18 @@ class StudioDynamicUiBuilder {
               },
             },
           },
+          if (isNeedsInput)
+            <String, dynamic>{
+              'id': 'answer-input',
+              'component': <String, dynamic>{
+                'TextField': <String, dynamic>{
+                  'label': <String, dynamic>{
+                    'literalString': 'Reply to Server Work Item',
+                  },
+                  'text': <String, dynamic>{'path': '/answer'},
+                },
+              },
+            },
           if (isDriving)
             <String, dynamic>{
               'id': 'prog',
@@ -282,7 +330,34 @@ class StudioDynamicUiBuilder {
             'component': <String, dynamic>{
               'Row': <String, dynamic>{
                 'children': <String, dynamic>{
-                  'explicitList': <String>['drive-btn', 'inspect-btn'],
+                  'explicitList': <String>[
+                    'server-btn',
+                    'drive-btn',
+                    'fleet-btn',
+                  ],
+                },
+              },
+            },
+          },
+          <String, dynamic>{
+            'id': 'server-btn',
+            'component': <String, dynamic>{
+              'Button': <String, dynamic>{
+                'primary': mcpConnected || !canDrive,
+                'label': serverActionLabel,
+                'action': <String, dynamic>{
+                  'name': serverActionName,
+                  'context': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'key': 'workItemId',
+                      'value': <String, dynamic>{'path': '/id'},
+                    },
+                    if (isNeedsInput)
+                      <String, dynamic>{
+                        'key': 'answer',
+                        'value': <String, dynamic>{'path': '/answer'},
+                      },
+                  ],
                 },
               },
             },
@@ -291,7 +366,7 @@ class StudioDynamicUiBuilder {
             'id': 'drive-btn',
             'component': <String, dynamic>{
               'Button': <String, dynamic>{
-                'primary': canDrive,
+                'primary': !mcpConnected && canDrive,
                 'label': isDriving
                     ? 'Driving...'
                     : 'Drive with AGY ACP (Local)',
@@ -308,7 +383,7 @@ class StudioDynamicUiBuilder {
             },
           },
           <String, dynamic>{
-            'id': 'inspect-btn',
+            'id': 'fleet-btn',
             'component': <String, dynamic>{
               'Button': <String, dynamic>{
                 'primary': false,
@@ -337,6 +412,7 @@ class StudioDynamicUiBuilder {
           <String, dynamic>{'key': 'title', 'valueString': item.title},
           <String, dynamic>{'key': 'severity', 'valueString': item.severity},
           <String, dynamic>{'key': 'state', 'valueString': item.state},
+          <String, dynamic>{'key': 'answer', 'valueString': ''},
           <String, dynamic>{
             'key': 'summary',
             'valueString': item.summary.isNotEmpty

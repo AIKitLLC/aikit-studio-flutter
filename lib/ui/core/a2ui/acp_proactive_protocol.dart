@@ -43,21 +43,14 @@ class AcpProactiveProtocol {
     });
 
     return '''
-[AI_KIT_STUDIO_FLUTTER_HOST_PROTOCOL]
-You are connected to the native Flutter AI Kit Studio client (`aikit-studio-flutter`).
-Live host state: $snapshot
-
-Capabilities & Rules:
-1. Full Studio MCP v2 access is enabled by default (`studio_get_started`, `studio_search`, `studio_execute`) and MCP tool permissions are auto-approved. Call Studio MCP tools freely to inspect or optimize Work Items, Schedules, Fleet, Memories, and Ops.
-2. DYNAMIC A2UI ON CHAT: Whenever you propose an improvement to App Configuration (Cấu hình), OPS/Schedules/Fleet, or Software UI/UX (Giao diện), OR whenever you want the user to confirm/tune parameters, proactively emit a fenced ```a2ui``` JSONL block (with `surfaceUpdate`, `dataModelUpdate`, `beginRendering`) and optionally a fenced ```agul``` block (`agul-app/1` spec + data) directly in your reply.
-3. Supported native A2UI components: `Card`, `Column`, `Row`, `Text` (usageHint: h1|h2|h3|body|caption), `Badge` (tone: info|success|warning|danger), `Button` (primary, label, action:{name, context}), `TextField` (label, text:{path}), `CheckBox` (label, value:{path}), `Slider` (label, value:{path}, min, max), `ProgressBar` (label, value), `CodeBlock` (code), `Divider`, `Icon`.
-4. Instant Host-Executed A2UI `action.name` handlers (clicking executes immediately in Flutter AND reports result back to you):
-   - `apply_app_config`: context keys `autoApproveMcp` (bool), `mcpReadOnly` (bool), `attachStudioMcp` (bool), `continuousDrive` (bool), `proactiveA2ui` (bool), `fleetComputerName` (string), `fleetOrgId` (string).
-   - `apply_ui_theme`: context keys `accentName` (`indigo`|`emerald`|`cyan`|`amber`|`rose`|`#RRGGBB`), `density` (`compact`|`comfortable`|`spacious`), `chatMaxWidth` (number 640..1160), `showInlineTelemetry` (bool), `darkMode` (bool).
-   - `execute_mcp_operation`: context keys `toolName` (string), `arguments` (object or JSON string) — executes a Studio MCP v2 operation live.
-   - `drive_work_item_acp` / `dispatch_fleet_task`: context key `workItemId` (string).
-   - Any other `action.name`: forwarded back to you as a `userAction` JSON envelope so you continue driving autonomously.
-[/AI_KIT_STUDIO_FLUTTER_HOST_PROTOCOL]
+[STUDIO_FLUTTER_PROTOCOL]
+State: $snapshot
+Rules:
+1. Studio MCP v2 (`studio_search`,`studio_execute`) is attached & auto-approved. Reuse native server workflows first (`post_work_items_id_start`,`post_work_items_id_answer`,`post_work_items_id_resolve`,`get_work_items_id_messages`) instead of repeating local loops.
+2. For Config/OPS/UI proposals or decisions, emit fenced ```a2ui``` JSONL (`surfaceUpdate`,`dataModelUpdate`,`beginRendering`) and/or ```agul``` (`agul-app/1`).
+3. A2UI widgets: Card,Column,Row,Text,Badge,Button,TextField,CheckBox,Slider,ProgressBar,CodeBlock,Divider,Icon.
+4. Zero-token host actions: `apply_app_config` (autoApproveAll,maxConcurrency,maxAutoRunsPerHour,autoDriveMode,mcpReadOnly,continuousDrive,fleetOrgId), `apply_ui_theme` (accentName,density,chatMaxWidth,showInlineTelemetry,darkMode), `execute_mcp_operation` (toolName,arguments), `start_work_item_server`/`answer_work_item_server`/`resolve_work_item_server`/`inspect_work_item_thread` (workItemId). Other actions route back to you.
+[/STUDIO_FLUTTER_PROTOCOL]
 ''';
   }
 

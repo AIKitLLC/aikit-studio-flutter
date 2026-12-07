@@ -39,6 +39,7 @@ class StudioShellViewModel extends ChangeNotifier {
   StreamSubscription<AcpSessionUpdate>? _acpUpdateSub;
   StreamSubscription<AcpPermissionRequest>? _acpPermSub;
   Timer? _fleetHeartbeatTimer;
+  Timer? _continuousDriveTimer;
   bool _fleetClaimLoopActive = false;
 
   int _selectedTab = 0;
@@ -327,6 +328,60 @@ class StudioShellViewModel extends ChangeNotifier {
   int _maxConcurrency = 3;
   int get maxConcurrency => _maxConcurrency;
 
+  /// Workflow execution mode for Continuous Auto-Drive:
+  /// - `'server_first'` (default): reuses Studio server's native workflow
+  ///   (`post_work_items_id_start` / Coordinator / WHY / 3-slot queue) at 0 local tokens.
+  /// - `'local_acp'`: drives queued items locally via `agy acp`, strictly bounded
+  ///   by per-item cooldown & hourly run cap.
+  String _autoDriveMode = 'server_first';
+  String get autoDriveMode => _autoDriveMode;
+
+  /// Hard hourly circuit-breaker for Continuous Auto-Drive (prevents runaway usage).
+  int _maxAutoRunsPerHour = 6;
+  int get maxAutoRunsPerHour => _maxAutoRunsPerHour;
+
+  /// Automatically closes background worker ACP sessions (`work_item` / `fleet_task`)
+  /// when a turn completes to avoid holding multiple 1M-token sessions open.
+  bool _autoCloseWorkerSessions = true;
+  bool get autoCloseWorkerSessions => _autoCloseWorkerSessions;
+
+  static const Duration workItemCooldownDuration = Duration(minutes: 15);
+  final Map<String, DateTime> _workItemCooldownUntil = <String, DateTime>{};
+  final List<DateTime> _autoRunTimestamps = <DateTime>[];
+
+  int _totalAcpPromptsSent = 0;
+  int get totalAcpPromptsSent => _totalAcpPromptsSent;
+
+  int _serverWorkflowCallsCount = 0;
+  int get serverWorkflowCallsCount => _serverWorkflowCallsCount;
+
+  int get autoRunsInLastHour {
+    final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+    _autoRunTimestamps.removeWhere((t) => t.isBefore(cutoff));
+    return _autoRunTimestamps.length;
+  }
+
+  bool isWorkItemOnCooldown(String workItemId) {
+    final until = _workItemCooldownUntil[workItemId];
+    if (until == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _workItemCooldownUntil.remove(workItemId);
+      return false;
+    }
+    return true;
+  }
+
+  void _markWorkItemCooldown(String workItemId) {
+    _workItemCooldownUntil[workItemId] =
+        DateTime.now().add(workItemCooldownDuration);
+  }
+
+  bool _consumeAutoRunBudget() {
+    if (autoRunsInLastHour >= _maxAutoRunsPerHour) return false;
+    _autoRunTimestamps.add(DateTime.now());
+    return true;
+  }
+
   final List<AcpExecutionLane> _lanes = <AcpExecutionLane>[
     const AcpExecutionLane(
       laneId: 'main',
@@ -431,6 +486,9 @@ class StudioShellViewModel extends ChangeNotifier {
     bool? autoApproveMcp,
     bool? proactiveA2ui,
     int? maxConcurrency,
+    String? autoDriveMode,
+    int? maxAutoRunsPerHour,
+    bool? autoCloseWorkerSessions,
   }) {
     if (executable != null) _acpExecutable = executable;
     if (workspace != null) _acpWorkspace = workspace;
@@ -439,6 +497,15 @@ class StudioShellViewModel extends ChangeNotifier {
     if (proactiveA2ui != null) _proactiveA2uiEnabled = proactiveA2ui;
     if (maxConcurrency != null) {
       _maxConcurrency = maxConcurrency.clamp(1, 6);
+    }
+    if (autoDriveMode == 'server_first' || autoDriveMode == 'local_acp') {
+      _autoDriveMode = autoDriveMode!;
+    }
+    if (maxAutoRunsPerHour != null) {
+      _maxAutoRunsPerHour = maxAutoRunsPerHour.clamp(1, 30);
+    }
+    if (autoCloseWorkerSessions != null) {
+      _autoCloseWorkerSessions = autoCloseWorkerSessions;
     }
     notifyListeners();
   }
@@ -545,10 +612,13 @@ class StudioShellViewModel extends ChangeNotifier {
       );
       return primary.sessionId;
     }
+    final preferredModel = lane.isWorkerSlot
+        ? _pickLighterWorkerModelId()
+        : _acp.session?.currentModelId;
     final created = await _acp.openAdditionalSession(
       workspacePath: _acpWorkspace,
       mcpServers: _buildAcpMcpServers(),
-      preferredModelId: _acp.session?.currentModelId,
+      preferredModelId: preferredModel,
       modeId: _autoApproveMcpPermissions ? 'auto' : null,
     );
     _mutateLane(
@@ -560,6 +630,24 @@ class StudioShellViewModel extends ChangeNotifier {
       ),
     );
     return created.sessionId;
+  }
+
+  /// Prefers a cost-efficient `medium` / `low` model for background worker lanes
+  /// (`work_item` / `fleet_task`) instead of burning `high`/`xhigh` quota.
+  String? _pickLighterWorkerModelId() {
+    final models = _acp.session?.availableModels ?? const <AcpModelInfo>[];
+    if (models.isEmpty) return _acp.session?.currentModelId;
+    for (final m in models) {
+      final id = m.modelId.toLowerCase();
+      if (id.contains('medium') && !id.contains('opus')) {
+        return m.modelId;
+      }
+    }
+    for (final m in models) {
+      final id = m.modelId.toLowerCase();
+      if (id.contains('low')) return m.modelId;
+    }
+    return _acp.session?.currentModelId;
   }
 
   /// Launches a proactive ACP improvement audit for Config, OPS, UI, or All 3,
@@ -621,15 +709,8 @@ class StudioShellViewModel extends ChangeNotifier {
         _autoApproveMcpPermissions = ctx['autoApproveMcp'] as bool;
       }
       _appendSystemChatMessage(
-        'Applied dynamic A2UI UI upgrade → accent=${_uiPreferences.accentName}, density=${_uiPreferences.density}, width=${_uiPreferences.chatMaxWidth.round()}px, MCP auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}.',
+        'Applied dynamic A2UI UI upgrade (0 tokens) → accent=${_uiPreferences.accentName}, density=${_uiPreferences.density}, width=${_uiPreferences.chatMaxWidth.round()}px, Auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}.',
       );
-      if (acpConnected && !acpBusy) {
-        await sendAcpPrompt(
-          'Applied UI upgrade (${_uiPreferences.accentName} / ${_uiPreferences.density})',
-          wireText:
-              'User applied your A2UI `apply_ui_theme` proposal: ${jsonEncode(ctx)}. Acknowledge briefly and propose the next improvement if helpful.',
-        );
-      }
       return;
     }
 
@@ -647,6 +728,17 @@ class StudioShellViewModel extends ChangeNotifier {
       }
       if (ctx['maxConcurrency'] is num) {
         _maxConcurrency = (ctx['maxConcurrency'] as num).toInt().clamp(1, 6);
+      }
+      if (ctx['maxAutoRunsPerHour'] is num) {
+        _maxAutoRunsPerHour =
+            (ctx['maxAutoRunsPerHour'] as num).toInt().clamp(1, 30);
+      }
+      if (ctx['autoDriveMode'] == 'server_first' ||
+          ctx['autoDriveMode'] == 'local_acp') {
+        _autoDriveMode = ctx['autoDriveMode'].toString();
+      }
+      if (ctx['autoCloseWorkerSessions'] is bool) {
+        _autoCloseWorkerSessions = ctx['autoCloseWorkerSessions'] as bool;
       }
       if (ctx['mcpReadOnly'] is bool) {
         setMcpReadOnlySurface(ctx['mcpReadOnly'] as bool);
@@ -669,15 +761,8 @@ class StudioShellViewModel extends ChangeNotifier {
         toggleContinuousDrive(ctx['continuousDrive'] as bool);
       }
       _appendSystemChatMessage(
-        'Saved dynamic A2UI config → Auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}, slots=$_maxConcurrency, attachMCP=${_attachStudioMcpToAcp ? 'ON' : 'OFF'}, surface=${mcpReadOnlySurface ? 'read-only' : 'full read-write'}.',
+        'Saved dynamic A2UI config (0 tokens) → mode=$_autoDriveMode, cap=$_maxAutoRunsPerHour/hr, slots=$_maxConcurrency, auto-approve=${_autoApproveMcpPermissions ? 'ON' : 'OFF'}.',
       );
-      if (acpConnected && !acpBusy) {
-        await sendAcpPrompt(
-          'Applied configuration proposal',
-          wireText:
-              'User applied your A2UI `apply_app_config` proposal: ${jsonEncode(ctx)}. Confirm and continue.',
-        );
-      }
       return;
     }
 
@@ -707,15 +792,16 @@ class StudioShellViewModel extends ChangeNotifier {
           toolName: toolName,
           arguments: args,
         );
+        _serverWorkflowCallsCount += 1;
         final summary = res.rawText.length > 320
             ? '${res.rawText.substring(0, 320)}…'
             : res.rawText;
-        _appendSystemChatMessage('Executed MCP `$toolName` → $summary');
-        if (acpConnected && !acpBusy) {
+        _appendSystemChatMessage('Executed MCP `$toolName` (0 local tokens) → $summary');
+        if (ctx['continueInAcp'] == true && acpConnected && !acpBusy) {
           await sendAcpPrompt(
             'Executed MCP `$toolName`',
             wireText:
-                'User clicked A2UI `execute_mcp_operation` for `$toolName` with args ${jsonEncode(args)}. Result:\n${res.rawText}\nSummarize and emit the next dynamic A2UI step if needed.',
+                'User clicked A2UI `execute_mcp_operation` for `$toolName`. Result:\n${res.rawText}',
           );
         }
       } catch (e) {
@@ -724,7 +810,11 @@ class StudioShellViewModel extends ChangeNotifier {
       return;
     }
 
-    if (action.name == 'drive_work_item_acp' ||
+    if (action.name == 'start_work_item_server' ||
+        action.name == 'answer_work_item_server' ||
+        action.name == 'resolve_work_item_server' ||
+        action.name == 'inspect_work_item_thread' ||
+        action.name == 'drive_work_item_acp' ||
         action.name == 'dispatch_fleet_task') {
       await handleDriveCardAction(action);
       return;
@@ -956,15 +1046,235 @@ class StudioShellViewModel extends ChangeNotifier {
     _fleetClaimLoopActive = false;
     _fleetHeartbeatTimer?.cancel();
     _fleetHeartbeatTimer = null;
+    _continuousDriveTimer?.cancel();
+    _continuousDriveTimer = null;
     _continuousDriveEnabled = false;
     notifyListeners();
   }
 
+  /// Toggles Continuous Auto-Drive using a calm 60-second server-synced ticker
+  /// (never a tight recursion loop) guarded by per-item 15m cooldown and
+  /// [_maxAutoRunsPerHour] circuit-breaker.
   void toggleContinuousDrive(bool enabled) {
     _continuousDriveEnabled = enabled;
+    _continuousDriveTimer?.cancel();
+    _continuousDriveTimer = null;
+    if (enabled) {
+      _continuousDriveTimer = Timer.periodic(
+        const Duration(seconds: 60),
+        (_) => unawaited(runContinuousDriveTick()),
+      );
+      unawaited(runContinuousDriveTick());
+    }
     notifyListeners();
-    if (enabled && acpConnected) {
-      unawaited(driveQueuedWorkItemsParallel());
+  }
+
+  /// One bounded, deduplicated Continuous Auto-Drive cycle:
+  /// 1) Checks hourly budget cap ([_maxAutoRunsPerHour]).
+  /// 2) Refreshes live server queue via `get_work_items` (when MCP connected).
+  /// 3) Respects Studio server's 3-working-slot limit.
+  /// 4) In `'server_first'` mode, calls `post_work_items_id_start` (0 local tokens!)
+  ///    so Studio's native Coordinator / WHY / Fleet workflow drives execution.
+  Future<int> runContinuousDriveTick() async {
+    if (!_continuousDriveEnabled) return 0;
+    if (autoRunsInLastHour >= _maxAutoRunsPerHour) {
+      _fleetError =
+          'Auto-Drive hourly budget reached ($autoRunsInLastHour/$_maxAutoRunsPerHour). Paused until next window.';
+      notifyListeners();
+      return 0;
+    }
+
+    if (_mcp.isConnected) {
+      await refreshWorkItems();
+    }
+
+    final serverWorking = _workItems.where((w) => w.state == 'working').length;
+    final serverFreeSlots = (3 - serverWorking).clamp(0, 3);
+    if (_autoDriveMode == 'server_first') {
+      if (!_mcp.isConnected) {
+        _fleetError =
+            'Sign in to Studio MCP v2 for Server-First Auto-Drive (0 local tokens), or switch mode to Local ACP.';
+        notifyListeners();
+        return 0;
+      }
+      if (serverFreeSlots <= 0) return 0;
+      final remainingBudget =
+          (_maxAutoRunsPerHour - autoRunsInLastHour).clamp(0, serverFreeSlots);
+      final candidates = _workItems
+          .where((w) => w.state == 'stopped' && !isWorkItemOnCooldown(w.id))
+          .take(remainingBudget)
+          .toList(growable: false);
+      var started = 0;
+      for (final item in candidates) {
+        if (!_consumeAutoRunBudget()) break;
+        final ok = await startWorkItemOnServer(item.id);
+        if (ok) started += 1;
+      }
+      return started;
+    }
+
+    // Explicit `'local_acp'` mode — still strictly bounded by cooldown & budget.
+    if (!acpConnected || availableWorkSlots <= 0) return 0;
+    final budget = (_maxAutoRunsPerHour - autoRunsInLastHour)
+        .clamp(0, availableWorkSlots);
+    if (budget <= 0) return 0;
+    return driveQueuedWorkItemsParallel(
+      maxToStart: budget,
+      consumeAutoBudget: true,
+    );
+  }
+
+  /// Reuses AI Kit Studio server's native workflow (`POST /api/work-items/{id}/start`)
+  /// at 0 local ACP tokens so the project's Coordinator, confirmed WHY notes,
+  /// outputSchema validation, and Fleet router drive the work item.
+  Future<bool> startWorkItemOnServer(
+    String workItemId, {
+    String? prompt,
+  }) async {
+    final item = _workItems.where((w) => w.id == workItemId).firstOrNull;
+    if (item == null) return false;
+    if (!_mcp.isConnected) {
+      _fleetError = 'Sign in to Studio MCP v2 to start Work Items on Studio Server.';
+      notifyListeners();
+      return false;
+    }
+    _fleetBusy = true;
+    _fleetError = null;
+    notifyListeners();
+    try {
+      final body = <String, dynamic>{
+        'prompt': (prompt != null && prompt.trim().isNotEmpty)
+            ? prompt.trim()
+            : 'Execute Work Item "${item.title}": ${item.summary}',
+      };
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'post_work_items_id_start',
+        arguments: <String, dynamic>{'id': item.id, 'body': body},
+      );
+      _serverWorkflowCallsCount += 1;
+      _markWorkItemCooldown(item.id);
+      _lastMcpOutput = res.rawText;
+      _appendSystemChatMessage(
+        'Started Work Item "${item.title}" on Studio Server (0 local tokens).',
+      );
+      await refreshWorkItems();
+      return !res.isError;
+    } catch (e) {
+      _fleetError = e.toString();
+      return false;
+    } finally {
+      _fleetBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Answers a `needs_input` Work Item directly on Studio Server (`POST /api/work-items/{id}/answer`).
+  Future<bool> answerWorkItemOnServer(String workItemId, String answer) async {
+    final trimmed = answer.trim();
+    if (trimmed.isEmpty) {
+      _fleetError = 'Enter an answer in the Work Item card before sending to Server.';
+      notifyListeners();
+      return false;
+    }
+    if (!_mcp.isConnected) {
+      _fleetError = 'Sign in to Studio MCP v2 to answer Work Items on Studio Server.';
+      notifyListeners();
+      return false;
+    }
+    _fleetBusy = true;
+    _fleetError = null;
+    notifyListeners();
+    try {
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'post_work_items_id_answer',
+        arguments: <String, dynamic>{
+          'id': workItemId,
+          'body': <String, dynamic>{'answer': trimmed},
+        },
+      );
+      _serverWorkflowCallsCount += 1;
+      _markWorkItemCooldown(workItemId);
+      _lastMcpOutput = res.rawText;
+      _appendSystemChatMessage(
+        'Answered Work Item `$workItemId` on Studio Server (0 local tokens).',
+      );
+      await refreshWorkItems();
+      return !res.isError;
+    } catch (e) {
+      _fleetError = e.toString();
+      return false;
+    } finally {
+      _fleetBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Resolves a `ready_to_review` Work Item directly on Studio Server (`POST /api/work-items/{id}/resolve`).
+  Future<bool> resolveWorkItemOnServer(String workItemId) async {
+    if (!_mcp.isConnected) {
+      _fleetError = 'Sign in to Studio MCP v2 to resolve Work Items on Studio Server.';
+      notifyListeners();
+      return false;
+    }
+    _fleetBusy = true;
+    _fleetError = null;
+    notifyListeners();
+    try {
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'post_work_items_id_resolve',
+        arguments: <String, dynamic>{'id': workItemId},
+      );
+      _serverWorkflowCallsCount += 1;
+      _lastMcpOutput = res.rawText;
+      _appendSystemChatMessage(
+        'Resolved Work Item `$workItemId` on Studio Server (0 local tokens).',
+      );
+      await refreshWorkItems();
+      return !res.isError;
+    } catch (e) {
+      _fleetError = e.toString();
+      return false;
+    } finally {
+      _fleetBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Reads the Work Item's server Durable Object thread messages (`GET /api/work-items/{id}/messages`)
+  /// directly via MCP v2 at 0 local LLM tokens.
+  Future<void> inspectWorkItemThreadOnServer(String workItemId) async {
+    final item = _workItems.where((w) => w.id == workItemId).firstOrNull;
+    if (!_mcp.isConnected) {
+      _fleetError = 'Sign in to Studio MCP v2 to inspect server Work Item threads.';
+      notifyListeners();
+      return;
+    }
+    _fleetBusy = true;
+    _fleetError = null;
+    notifyListeners();
+    try {
+      final res = await _mcp.executeOperation(
+        config: _mcpConfig,
+        toolName: 'get_work_items_id_messages',
+        arguments: <String, dynamic>{'id': workItemId},
+      );
+      _serverWorkflowCallsCount += 1;
+      _lastMcpOutput = res.rawText;
+      final preview = res.rawText.length > 600
+          ? '${res.rawText.substring(0, 600)}…'
+          : res.rawText;
+      _appendSystemChatMessage(
+        'Server thread for "${item?.title ?? workItemId}" (0 local tokens):\n$preview',
+      );
+      _selectedTab = 0;
+    } catch (e) {
+      _fleetError = e.toString();
+    } finally {
+      _fleetBusy = false;
+      notifyListeners();
     }
   }
 
@@ -974,7 +1284,16 @@ class StudioShellViewModel extends ChangeNotifier {
     final workItemId = action.context['workItemId']?.toString() ?? '';
     if (workItemId.isEmpty) return;
 
-    if (action.name == 'drive_work_item_acp') {
+    if (action.name == 'start_work_item_server') {
+      await startWorkItemOnServer(workItemId);
+    } else if (action.name == 'answer_work_item_server') {
+      final answer = action.context['answer']?.toString() ?? '';
+      await answerWorkItemOnServer(workItemId, answer);
+    } else if (action.name == 'resolve_work_item_server') {
+      await resolveWorkItemOnServer(workItemId);
+    } else if (action.name == 'inspect_work_item_thread') {
+      await inspectWorkItemThreadOnServer(workItemId);
+    } else if (action.name == 'drive_work_item_acp') {
       final existingLane = _laneById('wi:$workItemId');
       if (existingLane != null && existingLane.isBusy) {
         _activeLaneId = existingLane.laneId;
@@ -989,8 +1308,12 @@ class StudioShellViewModel extends ChangeNotifier {
   }
 
   /// Launches up to [maxToStart] (defaults to [availableWorkSlots]) queued
-  /// (`stopped`) Work Items concurrently across multiplexed ACP lanes.
-  Future<int> driveQueuedWorkItemsParallel({int? maxToStart}) async {
+  /// (`stopped`) Work Items concurrently across multiplexed ACP lanes,
+  /// skipping any items currently running or on cooldown.
+  Future<int> driveQueuedWorkItemsParallel({
+    int? maxToStart,
+    bool consumeAutoBudget = false,
+  }) async {
     if (!acpConnected) {
       _fleetError = 'Start your local AGY ACP session first (Chat & A2UI tab).';
       notifyListeners();
@@ -1001,19 +1324,27 @@ class StudioShellViewModel extends ChangeNotifier {
 
     final running = drivingWorkItemIds;
     final candidates = _workItems
-        .where((w) => w.state == 'stopped' && !running.contains(w.id))
+        .where(
+          (w) =>
+              w.state == 'stopped' &&
+              !running.contains(w.id) &&
+              !isWorkItemOnCooldown(w.id),
+        )
         .take(budget)
         .toList(growable: false);
 
+    var started = 0;
     for (final item in candidates) {
+      if (consumeAutoBudget && !_consumeAutoRunBudget()) break;
+      _markWorkItemCooldown(item.id);
+      started += 1;
       unawaited(driveWorkItemWithAcp(item.id, switchToChat: false));
     }
-    return candidates.length;
+    return started;
   }
 
   /// Drives a Studio Work Item concurrently on its own dedicated multiplexed
-  /// ACP lane (`wi:<workItemId>`), allowing up to [maxConcurrency] Work Items
-  /// to stream and execute in parallel.
+  /// ACP lane (`wi:<workItemId>`). Never triggers an unbounded recursion loop.
   Future<void> driveWorkItemWithAcp(
     String workItemId, {
     bool switchToChat = true,
@@ -1045,6 +1376,8 @@ class StudioShellViewModel extends ChangeNotifier {
       return;
     }
 
+    _markWorkItemCooldown(item.id);
+
     if (existing == null) {
       _lanes.add(
         AcpExecutionLane(
@@ -1067,29 +1400,18 @@ class StudioShellViewModel extends ChangeNotifier {
     notifyListeners();
 
     final drivePrompt = '''
-Drive AI Kit Studio Work Item `${item.id}` locally on dedicated concurrent lane `$laneId`:
-- Title: ${item.title}
-- State: ${item.state} | Severity: ${item.severity}
-- GitHub: ${item.githubUrl ?? 'none'}
-- Brief: ${item.summary}
-
-Instructions:
-1) Use local workspace tools and attached `aikit-studio` MCP v2 tools as needed.
-2) If you need a user decision or want to propose a Config/OPS/UI improvement, emit an interactive A2UI v0.8 JSONL card inside a ```a2ui``` fenced code block (with surfaceUpdate, dataModelUpdate, beginRendering).
-3) Summarize progress, files touched, verification results, and clear next action.
+Execute Studio Work Item `${item.id}` on lane `$laneId`:
+Title: ${item.title} (${item.severity}, ${item.state})
+GitHub: ${item.githubUrl ?? 'none'}
+Brief: ${item.summary}
+Be concise. Reuse attached `aikit-studio` MCP tools (`post_work_items_id_answer`/`resolve` if appropriate). Emit ```a2ui``` only if a human decision is required.
 ''';
 
-    try {
-      await sendAcpPrompt(
-        'Drive Work Item: ${item.title}',
-        wireText: drivePrompt,
-        laneId: laneId,
-      );
-    } finally {
-      if (_continuousDriveEnabled) {
-        unawaited(driveQueuedWorkItemsParallel());
-      }
-    }
+    await sendAcpPrompt(
+      'Drive Work Item: ${item.title}',
+      wireText: drivePrompt,
+      laneId: laneId,
+    );
   }
 
   /// Dispatches a Work Item through Studio's Fleet Router (`post_fleet_..._tasks`)
@@ -1158,7 +1480,7 @@ Instructions:
 
     _fleetHeartbeatTimer?.cancel();
     _fleetHeartbeatTimer = Timer.periodic(
-      const Duration(seconds: 25),
+      const Duration(seconds: 45),
       (_) async {
         try {
           final active = activeWorkSlotCount;
@@ -1182,18 +1504,21 @@ Instructions:
   }
 
   Future<void> _runFleetClaimLoop(FleetCredential cred) async {
+    var errorBackoffSeconds = 4;
     while (_fleetClaimLoopActive) {
       try {
         final freeSlots = availableWorkSlots;
         if (!acpConnected || freeSlots <= 0) {
-          await Future<void>.delayed(const Duration(seconds: 2));
+          await Future<void>.delayed(const Duration(seconds: 5));
           continue;
         }
+        // Long-poll 20s (matching server byok-fleet-bridge.mjs) to minimize idle traffic.
         final claimed = await _fleet.claimTasks(
           cred: cred,
           maxTasks: freeSlots,
-          waitMs: 8000,
+          waitMs: 20000,
         );
+        errorBackoffSeconds = 4;
         for (final task in claimed) {
           unawaited(_executeClaimedFleetTask(cred, task));
         }
@@ -1201,7 +1526,8 @@ Instructions:
         if (!_fleetClaimLoopActive) break;
         _fleetError = 'Fleet poll: $e';
         notifyListeners();
-        await Future<void>.delayed(const Duration(seconds: 4));
+        await Future<void>.delayed(Duration(seconds: errorBackoffSeconds));
+        errorBackoffSeconds = (errorBackoffSeconds * 2).clamp(4, 30);
       }
     }
   }
@@ -1381,11 +1707,17 @@ Instructions:
     );
 
     var succeeded = true;
+    String? openedSessionId;
     try {
       final sessionId = await _ensureLaneSession(targetLaneId);
+      openedSessionId = sessionId;
       final latestLane = _laneById(targetLaneId) ?? lane;
       var outbound = (wireText ?? trimmed).trim();
-      if (_proactiveA2uiEnabled && !latestLane.isPrimed) {
+      // Skip UI protocol primer on headless Fleet tasks to save input tokens.
+      final shouldPrime = _proactiveA2uiEnabled &&
+          !latestLane.isPrimed &&
+          latestLane.kind != 'fleet_task';
+      if (shouldPrime) {
         final primer = AcpProactiveProtocol.buildSessionPrimer(
           mcpConnected: _mcp.isConnected,
           mcpReadOnly: mcpReadOnlySurface,
@@ -1397,6 +1729,7 @@ Instructions:
         outbound = '$primer\nUser message:\n$outbound';
         _mutateLane(targetLaneId, (l) => l.copyWith(isPrimed: true), notify: false);
       }
+      _totalAcpPromptsSent += 1;
       await _acp.promptSession(sessionId, outbound);
     } catch (e) {
       succeeded = false;
@@ -1404,6 +1737,19 @@ Instructions:
       _appendToLatestAssistant(targetLaneId, '\n[Error: $e]');
     } finally {
       _finalizeLatestAssistant(targetLaneId, failed: !succeeded);
+      final latest = _laneById(targetLaneId);
+      if (_autoCloseWorkerSessions &&
+          latest != null &&
+          latest.isWorkerSlot &&
+          openedSessionId != null &&
+          acpConnected) {
+        _mutateLane(
+          targetLaneId,
+          (l) => l.copyWith(clearSessionId: true, isPrimed: false),
+          notify: false,
+        );
+        unawaited(_acp.closeSession(openedSessionId));
+      }
       notifyListeners();
     }
   }
@@ -2111,6 +2457,7 @@ Instructions:
   void dispose() {
     _fleetClaimLoopActive = false;
     _fleetHeartbeatTimer?.cancel();
+    _continuousDriveTimer?.cancel();
     _acpUpdateSub?.cancel();
     _acpPermSub?.cancel();
     _acp.disconnect();

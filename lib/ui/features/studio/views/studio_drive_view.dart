@@ -53,6 +53,11 @@ class _StudioDriveViewState extends State<StudioDriveView> {
       fleetTasksCompleted: vm.fleetTasksCompleted,
       localActiveSlots: vm.activeWorkSlotCount,
       maxConcurrency: vm.maxConcurrency,
+      autoRunsLastHour: vm.autoRunsInLastHour,
+      maxAutoRunsPerHour: vm.maxAutoRunsPerHour,
+      localAcpTurns: vm.totalAcpPromptsSent,
+      serverWorkflowCalls: vm.serverWorkflowCallsCount,
+      autoDriveMode: vm.autoDriveMode,
     );
 
     return Column(
@@ -183,6 +188,57 @@ class _StudioDriveViewState extends State<StudioDriveView> {
                         label: const Text('Stop Fleet Node'),
                       ),
                     SizedBox(
+                      width: 195,
+                      child: DropdownButtonFormField<String>(
+                        initialValue: vm.autoDriveMode,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Workflow Mode',
+                        ),
+                        items: const <DropdownMenuItem<String>>[
+                          DropdownMenuItem<String>(
+                            value: 'server_first',
+                            child: Text('Server-First (0 tok)'),
+                          ),
+                          DropdownMenuItem<String>(
+                            value: 'local_acp',
+                            child: Text('Local AGY ACP'),
+                          ),
+                        ],
+                        onChanged: (m) {
+                          if (m != null) {
+                            vm.updateAcpSettings(autoDriveMode: m);
+                          }
+                        },
+                      ),
+                    ),
+                    SizedBox(
+                      width: 136,
+                      child: DropdownButtonFormField<int>(
+                        initialValue: const <int>[3, 6, 12, 20]
+                                .contains(vm.maxAutoRunsPerHour)
+                            ? vm.maxAutoRunsPerHour
+                            : 6,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Auto Cap/hr',
+                        ),
+                        items: const <int>[3, 6, 12, 20]
+                            .map(
+                              (n) => DropdownMenuItem<int>(
+                                value: n,
+                                child: Text('$n / hr'),
+                              ),
+                            )
+                            .toList(growable: false),
+                        onChanged: (n) {
+                          if (n != null) {
+                            vm.updateAcpSettings(maxAutoRunsPerHour: n);
+                          }
+                        },
+                      ),
+                    ),
+                    SizedBox(
                       width: 156,
                       child: DropdownButtonFormField<int>(
                         initialValue: vm.maxConcurrency,
@@ -215,7 +271,9 @@ class _StudioDriveViewState extends State<StudioDriveView> {
                       ),
                     ),
                     FilterChip(
-                      label: const Text('Continuous Auto-Drive'),
+                      label: Text(
+                        'Continuous Auto-Drive (${vm.autoRunsInLastHour}/${vm.maxAutoRunsPerHour})',
+                      ),
                       selected: vm.continuousDriveEnabled,
                       onSelected: vm.toggleContinuousDrive,
                     ),
@@ -305,14 +363,19 @@ class _StudioDriveViewState extends State<StudioDriveView> {
                   const SizedBox(height: 8),
                   for (final item in vm.workItems) ...<Widget>[
                     A2uiSurfaceRenderer(
-                      surface: StudioDynamicUiBuilder.buildWorkItemDriveSurface(
-                        item,
-                        canDrive: vm.acpConnected &&
-                            (vm.availableWorkSlots > 0 ||
-                                vm.drivingWorkItemIds.contains(item.id)),
-                        isDriving: vm.drivingWorkItemIds.contains(item.id),
+                      surface: vm.resolveInlineSurface(
+                        StudioDynamicUiBuilder.buildWorkItemDriveSurface(
+                          item,
+                          canDrive: vm.acpConnected &&
+                              (vm.availableWorkSlots > 0 ||
+                                  vm.drivingWorkItemIds.contains(item.id)),
+                          isDriving: vm.drivingWorkItemIds.contains(item.id),
+                          mcpConnected: vm.mcpConnected,
+                          onCooldown: vm.isWorkItemOnCooldown(item.id),
+                        ),
                       ),
                       onUserAction: vm.handleDriveCardAction,
+                      onDataChanged: vm.updateInlineA2uiData,
                     ),
                     const SizedBox(height: 10),
                   ],

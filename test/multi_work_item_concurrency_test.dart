@@ -22,6 +22,7 @@ class _FakeMultiSessionAcpService extends AcpStdioService {
       <String, Completer<Map<String, dynamic>>>{};
   final List<String> closedSessions = <String>[];
   final List<String> setModes = <String>[];
+  final List<String> setModels = <String>[];
   final List<({Object rpcId, String optionId})> permissionReplies =
       <({Object rpcId, String optionId})>[];
 
@@ -60,10 +61,22 @@ class _FakeMultiSessionAcpService extends AcpStdioService {
     return AcpSessionInfo(
       sessionId: 'sess-$_sessionCounter',
       availableModels: const <AcpModelInfo>[
-        AcpModelInfo(modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon'),
+        AcpModelInfo(modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon High'),
+        AcpModelInfo(
+          modelId: 'gemini-4-neon-medium',
+          name: 'Gemini 4 Neon Medium',
+        ),
       ],
       currentModelId: 'gemini-4-neon-high',
     );
+  }
+
+  @override
+  Future<void> setModel({
+    required String sessionId,
+    required String modelId,
+  }) async {
+    setModels.add('$sessionId:$modelId');
   }
 
   @override
@@ -141,7 +154,7 @@ class _FakeMultiSessionAcpService extends AcpStdioService {
 
 void main() {
   test(
-      'drives multiple Work Items concurrently across isolated multiplexed ACP lanes',
+      'drives multiple Work Items concurrently with lighter worker models, auto-close, cooldowns, and zero-token local A2UI config',
       () async {
     final fakeAcp = _FakeMultiSessionAcpService();
     final vm = StudioShellViewModel(
@@ -152,6 +165,11 @@ void main() {
       vm.dispose();
       await fakeAcp.disposeFake();
     });
+
+    // Defaults favor server-first workflow & bounded usage
+    expect(vm.autoDriveMode, 'server_first');
+    expect(vm.maxAutoRunsPerHour, 6);
+    expect(vm.autoCloseWorkerSessions, isTrue);
 
     // Connect primary ACP session (sess-1 bound to 'main' with mode='auto')
     await vm.connectAcp();
@@ -169,6 +187,9 @@ void main() {
     expect(vm.availableWorkSlots, 1);
     expect(vm.drivingWorkItemIds, hasLength(2));
     expect(fakeAcp.activePrompts.keys.toSet(), <String>{'sess-2', 'sess-3'});
+    // Background worker lanes prefer lighter medium model instead of high
+    expect(fakeAcp.setModels, contains('sess-2:gemini-4-neon-medium'));
+    expect(fakeAcp.setModels, contains('sess-3:gemini-4-neon-medium'));
 
     // Stream interleaved chunks + permission on BOTH sessions simultaneously
     fakeAcp.emitChunk('sess-2', 'Lane A progress...');
@@ -190,15 +211,20 @@ void main() {
     );
     expect(lane3.messages.last.toolEvents, isEmpty);
 
-    // Complete both prompts independently
+    // Complete both prompts independently -> worker sessions auto-close!
     fakeAcp.completePrompt('sess-2');
     fakeAcp.completePrompt('sess-3');
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     expect(vm.activeWorkSlotCount, 0);
     expect(vm.availableWorkSlots, 3);
-    expect(vm.lanes.firstWhere((l) => l.sessionId == 'sess-2').status, 'completed');
-    expect(vm.lanes.firstWhere((l) => l.sessionId == 'sess-3').status, 'completed');
+    expect(vm.totalAcpPromptsSent, 2);
+    expect(fakeAcp.closedSessions, containsAll(<String>['sess-2', 'sess-3']));
+
+    // Re-running parallel drive immediately skips items on 15m cooldown (0 waste!)
+    final secondBatch = await vm.driveQueuedWorkItemsParallel();
+    expect(secondBatch, 0);
+    expect(vm.totalAcpPromptsSent, 2);
 
     // Create and close an extra Copilot thread cleanly
     final extra = await vm.createCopilotLane(title: 'Ops Audit');
@@ -208,20 +234,25 @@ void main() {
     expect(fakeAcp.closedSessions, contains('sess-4'));
     expect(vm.activeLaneId, 'main');
 
-    // Live A2UI apply_app_config tunes maxConcurrency and notifies ACP on 'main'
-    final cfgFuture = vm.handleInlineA2uiActionInChat(
+    // Live A2UI apply_app_config & apply_ui_theme apply locally at ZERO tokens
+    final turnsBeforeConfig = vm.totalAcpPromptsSent;
+    await vm.handleInlineA2uiActionInChat(
       A2uiUserAction(
         name: 'apply_app_config',
         surfaceId: 'cfg-pool',
         sourceComponentId: 'btn',
         timestamp: DateTime.utc(2026, 12, 6),
-        context: const <String, dynamic>{'maxConcurrency': 5},
+        context: const <String, dynamic>{
+          'maxConcurrency': 5,
+          'maxAutoRunsPerHour': 10,
+          'autoDriveMode': 'local_acp',
+        },
       ),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(vm.maxConcurrency, 5);
-    expect(fakeAcp.activePrompts.containsKey('sess-1'), isTrue);
-    fakeAcp.completePrompt('sess-1');
-    await cfgFuture;
+    expect(vm.maxAutoRunsPerHour, 10);
+    expect(vm.autoDriveMode, 'local_acp');
+    expect(vm.totalAcpPromptsSent, turnsBeforeConfig);
+    expect(fakeAcp.activePrompts, isEmpty);
   });
 }

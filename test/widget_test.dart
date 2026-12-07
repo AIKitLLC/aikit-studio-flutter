@@ -45,6 +45,8 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('Live AGUL Telemetry'), findsOneWidget);
+    expect(find.text('Server-First (0 tok)'), findsOneWidget);
+    expect(find.text('Start on Server'), findsWidgets);
     expect(find.text('Drive Parallel (3/3)'), findsOneWidget);
     expect(find.text('Drive with AGY ACP (Local)'), findsWidgets);
 
