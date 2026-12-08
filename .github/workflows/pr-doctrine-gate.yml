@@ -1,0 +1,17 @@
+name: PR Doctrine Gate
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+jobs:
+  doctrine_gate:
+    name: Enforce WHY, First Principle, Options & Instruction Delta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Validate PR body against docs/DOCTRINE.md
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: dart run scripts/check_pr_doctrine.dart --pr-body-env PR_BODY

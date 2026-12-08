@@ -6,7 +6,8 @@ on:
   pull_request:
 
 jobs:
-  analyze_and_test:
+  analyze_test_and_gates:
+    name: Analyze, Test & Architecture Gates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,5 +15,9 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze --fatal-infos
-      - run: flutter test
+      - name: Static analysis gate (zero infos/warnings)
+        run: flutter analyze --fatal-infos
+      - name: Unit, widget & architecture ratchet gates
+        run: flutter test
+      - name: Public repo hygiene & governance gate (D-08)
+        run: dart run scripts/check_pr_doctrine.dart --scan-repo

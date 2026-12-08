@@ -1,0 +1,57 @@
+name: Task / Bug / Enhancement
+description: Propose work using WHY-first, I×C÷E Scoring, and First Principle (docs/DOCTRINE.md).
+labels: ["triage"]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why (D-01)
+      description: What user or system problem does this solve, and what happens if we do not fix it?
+      placeholder: |
+        Problem: ...
+        Consequence of inaction: ...
+    validations:
+      required: true
+
+  - type: input
+    id: score
+    attributes:
+      label: Score = Impact × Confidence ÷ Effort (D-02)
+      description: Rate each 1–5 (Security issues always jump the queue).
+      placeholder: "Score: I4 × C4 ÷ E2 = 8.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: first_principle
+    attributes:
+      label: First Principle (D-03)
+      description: Ground truth, dropped assumption, and derived consequence.
+      placeholder: |
+        1. Ground truth: ...
+        2. Dropped assumption: ...
+        3. Consequence: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: options
+    attributes:
+      label: Options Considered (D-04)
+      description: List options, pick one reversible default, and state how to change it later.
+      placeholder: |
+        - Option A (chosen): ...
+        - Option B: ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria & Verification Gate
+      description: Concrete observable outcomes and tests/gates that prove completion.
+      placeholder: |
+        - [ ] Behavior verified by unit/widget/architecture test
+        - [ ] `flutter analyze --fatal-infos && flutter test` passes
+    validations:
+      required: true
