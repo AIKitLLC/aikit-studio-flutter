@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import '../../domain/models/mcp_models.dart';
 import '../../domain/models/oauth_models.dart';
 import '../services/mcp_http_service.dart';
@@ -32,6 +34,7 @@ class StudioMcpRepository {
   String? get sessionId => _service.sessionId;
 
   Future<Map<String, dynamic>> connect(McpConnectionConfig config) async {
+    clearUiRenderCache();
     final res = await _service.initialize(config);
     _connected = true;
     return res;
@@ -133,9 +136,12 @@ class StudioMcpRepository {
     );
   }
 
+  static const int _maxCanonicalDepth = 32;
+  static const int _maxClientTtlSeconds = 86400;
+
   /// Validates, renders, and caches an A2UI v0.8 or AGUL (`agul-app/1`) UI payload
-  /// via MCP `studio_render_ui`, checking the bounded client-side TTL cache first
-  /// so identical renders return in 0 ms with 0 network/token overhead.
+  /// via MCP `studio_render_ui`, checking the bounded caller+origin scoped client
+  /// TTL cache first so identical renders return in 0 ms with 0 network/token overhead.
   Future<McpUiRenderResult> renderUi({
     required McpConnectionConfig config,
     required String protocol,
@@ -147,14 +153,22 @@ class StudioMcpRepository {
     int? ttlSeconds,
     bool bypassCache = false,
   }) async {
-    final requestKey = jsonEncode(<String, Object?>{
-      'origin': config.endpointUrl,
+    final normTitle = title != null && title.trim().isNotEmpty ? title.trim() : null;
+    final normSurfaceId =
+        surfaceId != null && surfaceId.trim().isNotEmpty ? surfaceId.trim() : null;
+    final normFallback = fallbackMarkdown != null && fallbackMarkdown.trim().isNotEmpty
+        ? fallbackMarkdown.trim()
+        : null;
+
+    final scope = _cacheScope(config);
+    final requestKey = _hashRequestKey(<String, Object?>{
+      'scope': scope,
       'protocol': protocol,
       'mode': mode,
-      'title': title,
-      'surfaceId': surfaceId,
+      'title': normTitle,
+      'surfaceId': normSurfaceId,
       'spec': spec,
-      'fallbackMarkdown': fallbackMarkdown,
+      'fallbackMarkdown': normFallback,
     });
 
     if (!bypassCache) {
@@ -171,11 +185,9 @@ class StudioMcpRepository {
         'protocol': protocol,
         'mode': mode,
         'spec': spec,
-        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
-        if (surfaceId != null && surfaceId.trim().isNotEmpty)
-          'surfaceId': surfaceId.trim(),
-        if (fallbackMarkdown != null && fallbackMarkdown.trim().isNotEmpty)
-          'fallbackMarkdown': fallbackMarkdown.trim(),
+        'title': ?normTitle,
+        'surfaceId': ?normSurfaceId,
+        'fallbackMarkdown': ?normFallback,
         'ttlSeconds': ?ttlSeconds,
         if (bypassCache) 'bypassCache': true,
       },
@@ -185,18 +197,20 @@ class StudioMcpRepository {
     }
 
     final rendered = parseUiRenderResult(result, fallbackProtocol: protocol);
-    _storeLocalCache(requestKey: requestKey, rendered: rendered);
+    _storeLocalCache(scope: scope, requestKey: requestKey, rendered: rendered);
     return rendered;
   }
 
-  /// Replays a cached UI surface by [cacheKey] from local RAM cache first,
-  /// falling back to the server-side `studio_render_ui({ cacheKey })` KV cache.
+  /// Replays a cached UI surface by [cacheKey] from the caller+origin scoped local
+  /// RAM cache first, falling back to server-side `studio_render_ui({ cacheKey })`.
   Future<McpUiRenderResult> replayCachedUi({
     required McpConnectionConfig config,
     required String cacheKey,
   }) async {
     final trimmed = cacheKey.trim();
-    final local = _readLocalCache(_uiCacheByKey, trimmed);
+    final scope = _cacheScope(config);
+    final scopedKey = '$scope:$trimmed';
+    final local = _readLocalCache(_uiCacheByKey, scopedKey);
     if (local != null) {
       return local.copyWith(clientCacheHit: true);
     }
@@ -211,7 +225,7 @@ class StudioMcpRepository {
     }
 
     final rendered = parseUiRenderResult(result);
-    _storeLocalCache(requestKey: null, rendered: rendered);
+    _storeLocalCache(scope: scope, requestKey: null, rendered: rendered);
     return rendered;
   }
 
@@ -257,7 +271,9 @@ class StudioMcpRepository {
     }
 
     final rawTtl = cacheMap['ttlSeconds'];
-    final ttlSeconds = rawTtl is num && rawTtl.toInt() > 0 ? rawTtl.toInt() : 3600;
+    final ttlSeconds = rawTtl is num && rawTtl.toInt() > 0
+        ? rawTtl.toInt().clamp(1, _maxClientTtlSeconds)
+        : 3600;
 
     return McpUiRenderResult(
       protocol: protocol,
@@ -290,6 +306,7 @@ class StudioMcpRepository {
   }
 
   void _storeLocalCache({
+    required String scope,
     required String? requestKey,
     required McpUiRenderResult rendered,
   }) {
@@ -301,7 +318,80 @@ class StudioMcpRepository {
     }
     if (rendered.cacheKey.isNotEmpty) {
       _evictIfNeeded(_uiCacheByKey);
-      _uiCacheByKey[rendered.cacheKey] = entry;
+      _uiCacheByKey['$scope:${rendered.cacheKey}'] = entry;
+    }
+  }
+
+  /// Non-reversible SHA-256 scope over endpoint origin + caller bearer token so
+  /// raw tokens never appear in cache keys and switching accounts/origins cannot
+  /// leak another caller's cached UI surfaces.
+  static String _cacheScope(McpConnectionConfig config) {
+    final material = '${config.endpointUrl.trim()}\u0000${config.bearerToken.trim()}';
+    return sha256.convert(utf8.encode(material)).toString();
+  }
+
+  /// Produces a fixed-length SHA-256 hex key from a depth-bounded, key-sorted
+  /// canonical JSON representation so map keys stay small and order-independent.
+  static String _hashRequestKey(Map<String, Object?> payload) {
+    final buf = StringBuffer();
+    _writeCanonicalJson(payload, buf, 0, Set<Object>.identity());
+    return sha256.convert(utf8.encode(buf.toString())).toString();
+  }
+
+  static void _writeCanonicalJson(
+    Object? value,
+    StringBuffer out,
+    int depth,
+    Set<Object> active,
+  ) {
+    if (depth > _maxCanonicalDepth) {
+      throw McpHttpException(
+        'UI spec exceeds maximum nesting depth of $_maxCanonicalDepth.',
+      );
+    }
+    if (value == null || value is bool || value is num || value is String) {
+      out.write(jsonEncode(value));
+      return;
+    }
+    if (!active.add(value)) {
+      throw McpHttpException('UI spec contains a circular reference.');
+    }
+    try {
+      if (value is List) {
+        out.write('[');
+        for (var i = 0; i < value.length; i += 1) {
+          if (i > 0) out.write(',');
+          _writeCanonicalJson(value[i], out, depth + 1, active);
+        }
+        out.write(']');
+        return;
+      }
+      if (value is Map) {
+        final entries = <MapEntry<String, Object?>>[];
+        for (final entry in value.entries) {
+          if (entry.key is! String) {
+            throw McpHttpException(
+              'UI spec map keys must be strings (found ${entry.key.runtimeType}).',
+            );
+          }
+          entries.add(MapEntry<String, Object?>(entry.key as String, entry.value));
+        }
+        entries.sort((a, b) => a.key.compareTo(b.key));
+        out.write('{');
+        for (var i = 0; i < entries.length; i += 1) {
+          if (i > 0) out.write(',');
+          out.write(jsonEncode(entries[i].key));
+          out.write(':');
+          _writeCanonicalJson(entries[i].value, out, depth + 1, active);
+        }
+        out.write('}');
+        return;
+      }
+      throw McpHttpException(
+        'Unsupported value type in UI spec: ${value.runtimeType}.',
+      );
+    } finally {
+      active.remove(value);
     }
   }
 

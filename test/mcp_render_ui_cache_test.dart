@@ -188,5 +188,100 @@ void main() {
         expect(find.text('100%'), findsOneWidget);
       },
     );
+
+    test(
+      'isolates client cache by caller token & origin, normalizes map key order, rejects non-JSON spec, and clamps TTL',
+      () async {
+        var rpcCalls = 0;
+        final mockHttp = MockClient((request) async {
+          rpcCalls += 1;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'jsonrpc': '2.0',
+              'id': body['id'],
+              'result': <String, dynamic>{
+                'isError': false,
+                'content': <Map<String, dynamic>>[
+                  <String, dynamic>{'type': 'text', 'text': 'Summary'},
+                  <String, dynamic>{
+                    'type': 'resource',
+                    'resource': <String, dynamic>{
+                      'uri':
+                          'studio://ui/cache/11112222333344445555666677778888',
+                      'mimeType': mcpUiAgulMimeType,
+                      'text':
+                          '{"protocol":"agul-app/1","view":[{"widget":"metric"}]}',
+                    },
+                  },
+                ],
+                'structuredContent': <String, dynamic>{
+                  'protocol': mcpUiAgulProtocol,
+                  'mode': 'surface',
+                  'mimeType': mcpUiAgulMimeType,
+                  'payload':
+                      '{"protocol":"agul-app/1","view":[{"widget":"metric"}]}',
+                  'fallbackMarkdown': 'Summary',
+                  'cache': <String, dynamic>{
+                    'hit': false,
+                    'key': '11112222333344445555666677778888',
+                    'uri':
+                        'studio://ui/cache/11112222333344445555666677778888',
+                    'ttlSeconds': 999999999,
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        });
+
+        final repo = StudioMcpRepository(
+          service: McpHttpService(httpClient: mockHttp),
+        );
+        const alice = McpConnectionConfig(
+          endpointUrl: 'https://studio-api.ai-kit.net/mcp/v2',
+          bearerToken: 'alice-token',
+        );
+        const bob = McpConnectionConfig(
+          endpointUrl: 'https://studio-api.ai-kit.net/mcp/v2',
+          bearerToken: 'bob-token',
+        );
+
+        final first = await repo.renderUi(
+          config: alice,
+          protocol: mcpUiAgulProtocol,
+          title: 'Card',
+          spec: <String, dynamic>{'a': 1, 'b': 2},
+        );
+        expect(rpcCalls, 1);
+        expect(first.ttlSeconds, 86400);
+
+        final reorderedHit = await repo.renderUi(
+          config: alice,
+          protocol: mcpUiAgulProtocol,
+          title: ' Card ',
+          spec: <String, dynamic>{'b': 2, 'a': 1},
+        );
+        expect(rpcCalls, 1);
+        expect(reorderedHit.clientCacheHit, isTrue);
+
+        final bobReplay = await repo.replayCachedUi(
+          config: bob,
+          cacheKey: first.cacheKey,
+        );
+        expect(rpcCalls, 2);
+        expect(bobReplay.clientCacheHit, isFalse);
+
+        await expectLater(
+          repo.renderUi(
+            config: alice,
+            protocol: mcpUiAgulProtocol,
+            spec: <int, dynamic>{1: 'bad'},
+          ),
+          throwsA(isA<McpHttpException>()),
+        );
+      },
+    );
   });
 }
