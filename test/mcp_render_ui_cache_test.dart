@@ -3,10 +3,8 @@ import 'dart:convert';
 import 'package:aikit_studio_flutter/data/repositories/studio_mcp_repository.dart';
 import 'package:aikit_studio_flutter/data/services/mcp_http_service.dart';
 import 'package:aikit_studio_flutter/domain/models/a2ui_models.dart';
-import 'package:aikit_studio_flutter/domain/models/agul_models.dart';
 import 'package:aikit_studio_flutter/domain/models/mcp_models.dart';
 import 'package:aikit_studio_flutter/ui/core/a2ui/a2ui_surface_renderer.dart';
-import 'package:aikit_studio_flutter/ui/core/agul/agul_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -18,9 +16,9 @@ void main() {
     bearerToken: 'test-token',
   );
 
-  group('MCP studio_render_ui client parsing, caching & native rendering', () {
+  group('MCP studio_render_ui client parsing, caching & native A2UI rendering', () {
     test(
-      'caches A2UI v0.8 tool results client-side (0 extra HTTP calls) and renders natively',
+      'caches A2UI v0.8 tool results client-side (0 extra HTTP calls) and supports cacheKey replay & bypassCache',
       () async {
         var rpcCalls = 0;
         const a2uiJsonl =
@@ -66,7 +64,8 @@ void main() {
                   'cache': <String, dynamic>{
                     'hit': rpcCalls > 1,
                     'key': 'abcdef0123456789abcdef0123456789',
-                    'uri': 'studio://ui/cache/abcdef0123456789abcdef0123456789',
+                    'uri':
+                        'studio://ui/cache/abcdef0123456789abcdef0123456789',
                     'ttlSeconds': 3600,
                   },
                 },
@@ -99,7 +98,6 @@ void main() {
           },
         ];
 
-        // 1st call hits MCP server and populates client RAM cache.
         final first = await repo.renderUi(
           config: config,
           protocol: mcpUiA2uiProtocol,
@@ -112,7 +110,6 @@ void main() {
         expect(first.cacheKey, 'abcdef0123456789abcdef0123456789');
         expect(repo.cachedUiSurfaceCount, 1);
 
-        // 2nd identical call hits client RAM cache with ZERO extra HTTP requests.
         final second = await repo.renderUi(
           config: config,
           protocol: mcpUiA2uiProtocol,
@@ -123,7 +120,6 @@ void main() {
         expect(second.clientCacheHit, isTrue);
         expect(second.payload, first.payload);
 
-        // Replay by cacheKey also hits local RAM cache (0 HTTP requests).
         final replayed = await repo.replayCachedUi(
           config: config,
           cacheKey: first.cacheKey,
@@ -131,7 +127,6 @@ void main() {
         expect(rpcCalls, 1);
         expect(replayed.clientCacheHit, isTrue);
 
-        // bypassCache forces fresh server call.
         final refreshed = await repo.renderUi(
           config: config,
           protocol: mcpUiA2uiProtocol,
@@ -146,7 +141,7 @@ void main() {
     );
 
     testWidgets(
-      'renders MCP studio_render_ui A2UI & AGUL payloads directly in native widgets',
+      'renders MCP studio_render_ui A2UI v0.8 payload directly into A2uiSurfaceRenderer',
       (tester) async {
         const a2uiJsonl =
             '{"surfaceUpdate":{"surfaceId":"live-mcp-1","components":['
@@ -164,28 +159,15 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: Column(
-                children: <Widget>[
-                  A2uiSurfaceRenderer(surface: surface, onUserAction: (_) {}),
-                  const AgulResultView(
-                    nodes: <AgulViewNode>[
-                      AgulViewNode(
-                        widget: 'metric',
-                        bind: '/hitRate',
-                        label: 'Cache Hit Rate',
-                      ),
-                    ],
-                    data: <String, dynamic>{'hitRate': '100%'},
-                  ),
-                ],
+              body: A2uiSurfaceRenderer(
+                surface: surface,
+                onUserAction: (_) {},
               ),
             ),
           ),
         );
 
         expect(find.text('Built from MCP studio_render_ui'), findsOneWidget);
-        expect(find.text('Cache Hit Rate'), findsOneWidget);
-        expect(find.text('100%'), findsOneWidget);
       },
     );
 
@@ -209,18 +191,18 @@ void main() {
                     'resource': <String, dynamic>{
                       'uri':
                           'studio://ui/cache/11112222333344445555666677778888',
-                      'mimeType': mcpUiAgulMimeType,
+                      'mimeType': mcpUiA2uiMimeType,
                       'text':
-                          '{"protocol":"agul-app/1","view":[{"widget":"metric"}]}',
+                          '{"surfaceUpdate":{"surfaceId":"s1","components":[{"id":"t","component":{"Text":{"text":{"literalString":"ok"}}}}]}}\n{"beginRendering":{"surfaceId":"s1","root":"t"}}',
                     },
                   },
                 ],
                 'structuredContent': <String, dynamic>{
-                  'protocol': mcpUiAgulProtocol,
+                  'protocol': mcpUiA2uiProtocol,
                   'mode': 'surface',
-                  'mimeType': mcpUiAgulMimeType,
+                  'mimeType': mcpUiA2uiMimeType,
                   'payload':
-                      '{"protocol":"agul-app/1","view":[{"widget":"metric"}]}',
+                      '{"surfaceUpdate":{"surfaceId":"s1","components":[{"id":"t","component":{"Text":{"text":{"literalString":"ok"}}}}]}}\n{"beginRendering":{"surfaceId":"s1","root":"t"}}',
                   'fallbackMarkdown': 'Summary',
                   'cache': <String, dynamic>{
                     'hit': false,
@@ -250,7 +232,7 @@ void main() {
 
         final first = await repo.renderUi(
           config: alice,
-          protocol: mcpUiAgulProtocol,
+          protocol: mcpUiA2uiProtocol,
           title: 'Card',
           spec: <String, dynamic>{'a': 1, 'b': 2},
         );
@@ -259,7 +241,7 @@ void main() {
 
         final reorderedHit = await repo.renderUi(
           config: alice,
-          protocol: mcpUiAgulProtocol,
+          protocol: mcpUiA2uiProtocol,
           title: ' Card ',
           spec: <String, dynamic>{'b': 2, 'a': 1},
         );
@@ -276,7 +258,7 @@ void main() {
         await expectLater(
           repo.renderUi(
             config: alice,
-            protocol: mcpUiAgulProtocol,
+            protocol: mcpUiA2uiProtocol,
             spec: <int, dynamic>{1: 'bad'},
           ),
           throwsA(isA<McpHttpException>()),
