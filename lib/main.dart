@@ -1,8 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'data/repositories/local_acp_repository.dart';
 import 'data/repositories/studio_mcp_repository.dart';
-import 'data/services/acp_stdio_service.dart';
 import 'data/services/mcp_http_service.dart';
 import 'ui/core/theme/studio_theme.dart';
 import 'ui/features/studio/view_models/studio_shell_view_model.dart';
@@ -40,7 +38,6 @@ class _AiKitStudioAppState extends State<AiKitStudioApp> {
     } else {
       _vm = StudioShellViewModel(
         mcpRepository: StudioMcpRepository(service: McpHttpService()),
-        acpRepository: LocalAcpRepository(service: AcpStdioService()),
       );
       _ownsVm = true;
       if (widget.autoRestoreMcp) {

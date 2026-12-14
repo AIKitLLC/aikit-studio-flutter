@@ -1,36 +1,28 @@
 # CLAUDE.md
 
-Hard invariants and entry pointers for every human and AI agent working in `aikit-studio-flutter`.
-The reasoning lives in `docs/DOCTRINE.md`; the architecture laws and monotonic ratchet baselines live in `docs/ARCHITECTURE.md`. Do not duplicate rules or measurements into this file.
+Hard invariants and entry pointers for every human and AI agent working in `aikit-studio-flutter` — the compact Antigravity-style Flutter client uniting **MCP v2** and **Server-Driven A2UI v0.8**.
+The reasoning lives in `docs/DOCTRINE.md`; the architecture laws live in `docs/ARCHITECTURE.md`. Do not duplicate rules or measurements into this file.
 
 `AGENTS.md` points here. This file is the single agent entry point for this repository.
 
 ## Read First
 
-- **Doctrine (`docs/DOCTRINE.md`):** Read before opening any issue, PR, commit, or doc.
-  - **D-01 WHY First:** Every issue, PR, commit, and architectural change starts with *Why* (problem + consequence of inaction) before *What*.
-  - **D-02 Scoring:** Rank work with `Score = Impact × Confidence ÷ Effort` (1–5 each). Security always jumps the queue regardless of score.
-  - **D-03 First Principle:** State ground truth, dropped assumption, and consequence before implementing non-trivial changes.
-  - **D-04 Multi-Options & Async-First:** List options, choose one reversible default, document how to change it. Stop only for irreversible actions (secrets, production releases, destructive data changes, external sends).
-  - **D-05 SSOT First (`SSOT-VIOLATION` = BLOCK):** Always verify live code, tests, CI, and protocol responses directly. Never assert stale secondary notes or chat memory as live fact.
-  - **D-06 Non-Friction First:** Root WHY is zero friction for end users — 1-click OAuth/approval, 0 manual copy-paste tokens, no interrupting permission modals by default.
-  - **D-07 Server-First & Bounded Usage:** Prefer server-native Studio workflows (`server_first`, 0 local tokens), hard hourly auto-drive caps, per-item cooldowns, and auto-closing background worker sessions.
-  - **D-08 Public Repo Hygiene:** This repository is **PUBLIC**. Never commit secrets, tokens, internal private-repo links, or fake/stub sample payloads in production paths.
-- **Architecture & Ratchet (`docs/ARCHITECTURE.md`):** Layer boundaries, `dart:io` conditional-export isolation, `package:material_ui` rule, and file-size / coupling ratchets.
-- **Templates:** Every issue follows `.github/ISSUE_TEMPLATE/task.yml`; every PR follows `.github/pull_request_template.md` (enforced automatically by `.github/workflows/pr-doctrine-gate.yml`).
+- **Doctrine (`docs/DOCTRINE.md`):** WHY First (`D-01`), `I × C ÷ E` Scoring (`D-02`), First Principle (`D-03`), Multi-Options & Async-First (`D-04`), SSOT First (`D-05`), Non-Friction First (`D-06`), Server-First & Zero Local Loops (`D-07`), Public Repo Hygiene (`D-08`), Closed-Loop Learning (`D-09`).
+- **Architecture (`docs/ARCHITECTURE.md`):** Strict layer boundaries (`domain` → `data` → `ui`), `dart:io` conditional-export isolation, `package:material_ui`, and zero-exception ratchets.
+- **Templates:** Issues use `.github/ISSUE_TEMPLATE/task.yml`; PRs use `.github/pull_request_template.md` (enforced by `.github/workflows/pr-doctrine-gate.yml`).
 
 ## Hard Architectural Invariants (Enforced by Automated Gates)
 
 Locked by `test/architecture/architecture_and_rules_gate_test.dart` and `scripts/check_pr_doctrine.dart`:
 
-1. **`ARCH-01` Pure Domain:** `lib/domain/**` may import only Dart core libraries and `package:flutter/foundation.dart` — never `data/`, `ui/`, `dart:io`, `package:http`, or `package:material_ui`.
-2. **`ARCH-02` One-Way Data:** `lib/data/**` may import only `domain/` and `data/` — never `ui/`.
-3. **`ARCH-03` Cross-Platform `dart:io` Isolation:** `dart:io` is permitted **only** inside `*_io.dart` files behind conditional exports (`if (dart.library.io)`). Web, mobile, and desktop builds must remain clean.
-4. **`ARCH-04` Flutter 3.50+ Material UI:** Use `package:material_ui/material_ui.dart` everywhere. Zero `package:flutter/material.dart` imports in `lib/` or `test/`.
-5. **`ARCH-05` View Isolation:** `lib/ui/core/**` and `lib/ui/features/**/views/**` never import `lib/data/**`. ViewModel direct imports of `data/services/**` are ratcheted and may only shrink.
-6. **`MAINT-01` Monotonic File-Size Ratchet:** New files under `lib/` stay `<= 600` lines. Grandfathered baselines in `docs/ARCHITECTURE.md` may only shrink.
-7. **`COST-01` & `UX-01` Safe Defaults:** `StudioShellViewModel` defaults must keep `autoDriveMode == 'server_first'`, bounded `maxAutoRunsPerHour`, `workItemCooldownDuration >= 5m`, `autoCloseWorkerSessions == true`, `autoApproveMcpPermissions == true`, and `proactiveA2uiEnabled == true`.
-8. **`SEC-01` Zero Secret / Private Leaks:** No hardcoded tokens, private keys, or internal private-repository references anywhere in tracked files.
+1. **`ARCH-01` Pure Domain:** `lib/domain/**` imports only Dart core and `package:flutter/foundation.dart`.
+2. **`ARCH-02` One-Way Data:** `lib/data/**` imports only `domain/`, `data/`, `package:http`, `package:crypto` — never `ui/`.
+3. **`ARCH-03` Cross-Platform `dart:io` Isolation:** `dart:io` is allowed **only** inside `*_io.dart` behind conditional exports (`if (dart.library.io)`).
+4. **`ARCH-04` Flutter 3.50+ Material UI:** Use `package:material_ui/material_ui.dart` everywhere. Zero `package:flutter/material.dart` imports.
+5. **`ARCH-05` Clean MVVM Boundaries (0 exceptions):** Views and `ui/core` never import `data/`; `view_models` never import `data/services/` directly (repositories only).
+6. **`MAINT-01` Compact File Cap (0 exceptions):** Every Dart file under `lib/` stays `<= 600` lines.
+7. **`UX-01` & `COST-01` Compact Server-Driven Defaults:** Starts compact (`density == 'compact'`), 0 local LLM/ACP loops, 1-click browser OAuth PKCE, server-driven A2UI v0.8 via cached `studio_render_ui`.
+8. **`SEC-01` Zero Secret / Private Leaks:** Public repository — zero secrets, tokens, or private-repository references.
 
 ## Local Validation Gate (Required Before Push / PR)
 
@@ -39,5 +31,3 @@ flutter analyze --fatal-infos
 flutter test
 dart run scripts/check_pr_doctrine.dart --scan-repo
 ```
-
-All three commands must exit `0` locally before pushing. Never silence a gate with `continue-on-error: true` or by raising a ratchet baseline.
