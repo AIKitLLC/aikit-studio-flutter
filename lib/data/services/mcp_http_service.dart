@@ -83,11 +83,19 @@ class McpHttpService {
     final isError = result['isError'] == true;
     final content = result['content'];
     final buffer = StringBuffer();
+    final resources = <McpEmbeddedResource>[];
     if (content is List) {
       for (final item in content.whereType<Map>()) {
-        if (item['type'] == 'text' && item['text'] != null) {
+        final type = item['type']?.toString();
+        if (type == 'text' && item['text'] != null) {
           if (buffer.isNotEmpty) buffer.writeln();
           buffer.write(item['text'].toString());
+        } else if (type == 'resource' && item['resource'] is Map) {
+          resources.add(
+            McpEmbeddedResource.fromJson(
+              Map<String, dynamic>.from(item['resource'] as Map),
+            ),
+          );
         }
       }
     }
@@ -99,12 +107,36 @@ class McpHttpService {
     } catch (_) {
       parsed = null;
     }
+    final rawStructured = result['structuredContent'];
+    final structuredContent = rawStructured is Map
+        ? Map<String, dynamic>.from(rawStructured)
+        : null;
 
     return McpCallResult(
       isError: isError,
       rawText: rawText,
       parsedJson: parsed,
+      resources: List<McpEmbeddedResource>.unmodifiable(resources),
+      structuredContent: structuredContent,
     );
+  }
+
+  /// Reads an MCP resource via `resources/read` (for example `studio://ui/cache/{key}`).
+  Future<List<McpEmbeddedResource>> readResource({
+    required McpConnectionConfig config,
+    required String uri,
+  }) async {
+    final result = await _rpcCall(
+      config: config,
+      method: 'resources/read',
+      params: <String, dynamic>{'uri': uri},
+    );
+    final raw = result['contents'];
+    if (raw is! List) return const <McpEmbeddedResource>[];
+    return raw
+        .whereType<Map>()
+        .map((e) => McpEmbeddedResource.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
   }
 
   Future<Map<String, dynamic>> _rpcCall({
