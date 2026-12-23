@@ -1,18 +1,16 @@
 import 'dart:io';
 
-import 'package:aikit_studio_flutter/data/repositories/local_acp_repository.dart';
 import 'package:aikit_studio_flutter/data/repositories/studio_mcp_repository.dart';
-import 'package:aikit_studio_flutter/data/services/acp_stdio_service.dart';
 import 'package:aikit_studio_flutter/data/services/mcp_http_service.dart';
 import 'package:aikit_studio_flutter/ui/features/studio/view_models/studio_shell_view_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../scripts/check_pr_doctrine.dart';
 
-/// Automated Architecture, Security, Cost & UX Invariant Gate.
+/// Automated Architecture, Security & Compact-UX Invariant Gate.
 ///
 /// Enforces docs/ARCHITECTURE.md and docs/DOCTRINE.md deterministically on
-/// every `flutter test` run. Ratchet baselines may ONLY shrink, never grow.
+/// every `flutter test` run. All monotonic ratchets are at 0 exceptions.
 
 final RegExp _importDirectiveRe = RegExp(
   r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
@@ -113,12 +111,8 @@ void main() {
         for (final dir in const <String>['lib', 'test']) {
           for (final file in _dartFilesUnder(dir)) {
             final rel = _relPath(file);
-            if (_extractImports(
-              file,
-            ).contains('package:flutter/material.dart')) {
-              violations.add(
-                '$rel imports legacy package:flutter/material.dart',
-              );
+            if (_extractImports(file).contains('package:flutter/material.dart')) {
+              violations.add('$rel imports legacy package:flutter/material.dart');
             }
           }
         }
@@ -127,69 +121,41 @@ void main() {
     );
 
     test(
-      'ARCH-05: views and ui/core never import data/; view_models direct service imports ratcheted <= 1',
+      'ARCH-05: Zero direct data/ imports from views/ui/core and zero direct data/services/ imports from view_models',
       () {
-        final viewViolations = <String>[];
+        final violations = <String>[];
         for (final dir in const <String>['lib/ui/core', 'lib/ui/features']) {
           for (final file in _dartFilesUnder(dir)) {
             final rel = _relPath(file);
-            if (rel.contains('/view_models/')) continue;
+            final isViewModel = rel.contains('/view_models/');
             for (final uri in _extractImports(file)) {
-              if (uri.contains('/data/') || uri.startsWith('../data/')) {
-                viewViolations.add('$rel directly imports data layer "$uri"');
+              if (!isViewModel &&
+                  (uri.contains('/data/') || uri.startsWith('../data/'))) {
+                violations.add('$rel directly imports data layer "$uri"');
               }
-            }
-          }
-        }
-        expect(viewViolations, isEmpty, reason: viewViolations.join('\n'));
-
-        // Monotonic ratchet allowlist for direct data/services imports in view_models.
-        // Lower this list when FleetNodeRepository is extracted.
-        const allowedServiceImports = <String>{
-          'lib/ui/features/studio/view_models/studio_shell_view_model.dart -> ../../../../data/services/fleet_node_service.dart',
-        };
-        final observedServiceImports = <String>[];
-        for (final file in _dartFilesUnder('lib/ui/features')) {
-          final rel = _relPath(file);
-          if (!rel.contains('/view_models/')) continue;
-          for (final uri in _extractImports(file)) {
-            if (uri.contains('data/services/')) {
-              final edge = '$rel -> $uri';
-              observedServiceImports.add(edge);
-              if (!allowedServiceImports.contains(edge)) {
-                fail(
-                  'ARCH-05 ratchet violation: unexpected direct service import "$edge"',
+              if (isViewModel && uri.contains('data/services/')) {
+                violations.add(
+                  '$rel directly imports data/services "$uri" (use a repository)',
                 );
               }
             }
           }
         }
-        expect(
-          observedServiceImports.length,
-          lessThanOrEqualTo(allowedServiceImports.length),
-        );
+        expect(violations, isEmpty, reason: violations.join('\n'));
       },
     );
 
     test(
-      'MAINT-01: Monotonic file-size ratchet under lib/ (default <= 600 lines)',
+      'MAINT-01: Every Dart file under lib/ stays <= 600 lines (0 grandfathered exceptions)',
       () {
         const defaultMaxLines = 600;
-        // Grandfathered baselines — may ONLY shrink, never grow.
-        const grandfatheredCaps = <String, int>{
-          'lib/ui/core/agul/agul_renderer.dart': 635,
-          'lib/ui/features/studio/view_models/studio_shell_view_model.dart':
-              2500,
-        };
-
         final violations = <String>[];
         for (final file in _dartFilesUnder('lib')) {
           final rel = _relPath(file);
           final lineCount = file.readAsLinesSync().length;
-          final cap = grandfatheredCaps[rel] ?? defaultMaxLines;
-          if (lineCount > cap) {
+          if (lineCount > defaultMaxLines) {
             violations.add(
-              '$rel has $lineCount lines (exceeds monotonic cap of $cap)',
+              '$rel has $lineCount lines (exceeds cap of $defaultMaxLines)',
             );
           }
         }
@@ -198,7 +164,7 @@ void main() {
     );
   });
 
-  group('Security, Cost & Non-Friction Behavioral Gates (docs/DOCTRINE.md)', () {
+  group('Security & Server-Driven UX Gates (docs/DOCTRINE.md)', () {
     test(
       'SEC-01: Public repo has all governance files and zero secret/private leaks',
       () {
@@ -208,59 +174,20 @@ void main() {
     );
 
     test(
-      'COST-01 & UX-01: StudioShellViewModel defaults enforce Server-First, bounded caps, and Non-Friction First',
+      'UX-01 & COST-01: StudioShellViewModel starts compact, server-driven (0 local loops), with 1-click OAuth A2UI welcome',
       () {
         final vm = StudioShellViewModel(
           mcpRepository: StudioMcpRepository(service: McpHttpService()),
-          acpRepository: LocalAcpRepository(service: AcpStdioService()),
         );
         addTearDown(vm.dispose);
 
-        // COST-01: Server-First & strictly bounded usage guardrails
-        expect(
-          vm.autoDriveMode,
-          'server_first',
-          reason:
-              'D-07/COST-01: Default auto-drive mode must stay server_first (0 local tokens).',
-        );
-        expect(
-          vm.maxAutoRunsPerHour,
-          inInclusiveRange(1, 20),
-          reason:
-              'D-07/COST-01: Hourly auto-drive circuit-breaker must stay bounded.',
-        );
-        expect(
-          vm.autoCloseWorkerSessions,
-          isTrue,
-          reason:
-              'D-07/COST-01: Background worker ACP sessions must auto-close on completion.',
-        );
-        expect(
-          StudioShellViewModel.workItemCooldownDuration,
-          greaterThanOrEqualTo(const Duration(minutes: 5)),
-          reason:
-              'D-07/COST-01: Per-item cooldown must prevent tight recursion loops.',
-        );
-        expect(
-          vm.maxConcurrency,
-          inInclusiveRange(1, 6),
-          reason:
-              'D-07/COST-01: Concurrent ACP execution slots must stay bounded.',
-        );
-
-        // UX-01: Non-Friction First (D-06)
-        expect(
-          vm.autoApproveMcpPermissions,
-          isTrue,
-          reason:
-              'D-06/UX-01: Non-Friction First requires auto-approve ON by default.',
-        );
-        expect(
-          vm.proactiveA2uiEnabled,
-          isTrue,
-          reason:
-              'D-06/UX-01: Proactive inline A2UI copilot must be ON by default.',
-        );
+        expect(vm.uiPreferences.density, 'compact');
+        expect(vm.uiPreferences.darkMode, isTrue);
+        expect(vm.mcpConnected, isFalse);
+        expect(vm.cachedUiSurfaceCount, 0);
+        expect(vm.activeSurface, isNotNull);
+        expect(vm.activeSurface!.isRendering, isTrue);
+        expect(vm.activeSurface!.surfaceId, 'studio-welcome');
       },
     );
   });
